@@ -28,13 +28,12 @@ public class SendCallbackService {
     }
 
     public void sendCallback(String body, String callbackURL) {
-        logger.debug(body);
-        logger.debug(callbackURL);
+        // the body carries payee identities and financial addresses: log its size, not its content
+        logger.debug("Sending callback of {} characters to {}", body.length(), URI.create(callbackURL).getHost());
         ResponseEntity<String> response = restClient.put().uri(URI.create(callbackURL)).contentType(MediaType.APPLICATION_JSON).body(body)
                 .retrieve().onStatus(status -> true, SendCallbackService::keepTheResponse).toEntity(String.class);
 
-        logger.debug(response.getBody());
-        logger.debug(String.valueOf(response.getStatusCode().value()));
+        logger.debug("Callback to {} answered {}", URI.create(callbackURL).getHost(), response.getStatusCode().value());
     }
 
     /**

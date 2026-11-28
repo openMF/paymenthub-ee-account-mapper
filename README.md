@@ -32,6 +32,12 @@ In G2P and bulk payment flows, the switch knows a beneficiary by their identity,
 - `dev` is the active development branch — all PRs should target `dev`.
 - `main` holds released versions.
 
+## Configuration
+
+- **Database credentials are required.** Set `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. There are no defaults (they used to be `root` / `mysql`), and the service stops at startup, naming what's missing, without them.
+- **`http.client.trust-all`** (`HTTP_CLIENT_TRUST_ALL`) defaults to `false`: outgoing HTTPS calls (callbacks, the GSMA validator's call to AMS) check certificates and hostnames. Set it to `true` only for targets with self-signed certificates; the service logs a WARN at startup when it's on.
+- **Logs carry no personal data.** Payee identities are masked to their last four characters, and callback bodies are logged by size.
+
 ## Contributing
 
 See [contributing.md](contributing.md), our [Code of Conduct](CODE_OF_CONDUCT.md) and the [security policy](security.md).

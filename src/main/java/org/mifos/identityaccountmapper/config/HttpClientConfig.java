@@ -10,6 +10,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -22,14 +24,19 @@ import org.springframework.web.client.RestClient;
  * It replaces the RestAssured specification that both call sites used to build inside the request. RestAssured is a
  * testing library and was on the runtime classpath, a new specification was created per call so no connection was ever
  * reused, and {@code relaxedHTTPSValidation()} turned certificate checking off with no way to turn it back on. The
- * client is built once here, and the trust-all behaviour is now {@code http.client.trust-all}.
+ * client is built once here, and the trust-all behaviour is now {@code http.client.trust-all}, off by default.
  * </p>
  */
 @Configuration
 public class HttpClientConfig {
 
+    private static final Logger logger = LoggerFactory.getLogger(HttpClientConfig.class);
+
     @Bean
     public RestClient restClient(HttpClientProperties properties) throws NoSuchAlgorithmException, KeyManagementException {
+        if (properties.trustAll()) {
+            logger.warn("http.client.trust-all is on: outgoing HTTPS calls accept any certificate and hostname");
+        }
         SSLSocketFactory trustAllSockets = properties.trustAll() ? trustAllContext().getSocketFactory() : null;
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory() {
 

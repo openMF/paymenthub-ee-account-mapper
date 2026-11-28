@@ -45,16 +45,18 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
         Map<String, Object> variables = new HashMap<>();
         AccountLookupResponseDTO accountLookupResponseDTO;
         try {
-            logger.info(requestBody);
             accountLookupResponseDTO = objectMapper.readValue(requestBody, AccountLookupResponseDTO.class);
         } catch (IOException e) {
             // without a requestId there is nothing to correlate the answer with
-            logger.error("Unparseable account lookup callback, not published: {}", requestBody, e);
+            // the body carries the payee's financial address: log its size, not its content
+            // not the exception: Jackson's message quotes the offending value
+            logger.error("Unparseable account lookup callback of {} characters, not published: {} at {}", requestBody.length(),
+                    e.getClass().getSimpleName(), location(e));
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Unparseable account lookup callback");
         }
         String transactionId = accountLookupResponseDTO.getRequestId();
         if (transactionId == null) {
-            logger.error("Account lookup callback without requestId, not published: {}", requestBody);
+            logger.error("Account lookup callback without requestId, not published");
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Account lookup callback without requestId");
         }
 
@@ -70,7 +72,7 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
             validated = false;
         }
         variables.put(ACCOUNT_LOOKUP_FAILED, !validated);
-        log.info("variables set: " + variables);
+        log.debug("Account lookup callback for {}: accountLookupFailed={}", transactionId, !validated);
 
         return publish(ACCOUNT_LOOKUP, transactionId, variables);
     }
@@ -83,12 +85,13 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
         try {
             batchAccountLookupResponseDTO = objectMapper.readValue(requestBody, BatchAccountLookupResponseDTO.class);
         } catch (IOException e) {
-            logger.error("Unparseable batch account lookup callback, not published: {}", requestBody, e);
+            logger.error("Unparseable batch account lookup callback of {} characters, not published: {} at {}", requestBody.length(),
+                    e.getClass().getSimpleName(), location(e));
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Unparseable batch account lookup callback");
         }
         String transactionId = batchAccountLookupResponseDTO.getRequestID();
         if (transactionId == null) {
-            logger.error("Batch account lookup callback without requestID, not published: {}", requestBody);
+            logger.error("Batch account lookup callback without requestID, not published");
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Batch account lookup callback without requestID");
         }
         variables.put("batchAccountLookupCallback", requestBody);
@@ -114,5 +117,11 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Failed to publish " + messageName);
         }
         return ResponseEntity.status(HttpStatus.OK).body("Accepted");
+    }
+
+    private static String location(IOException e) {
+        return e instanceof JsonProcessingException json && json.getLocation() != null
+                ? "line " + json.getLocation().getLineNr() + ", column " + json.getLocation().getColumnNr()
+                : "unknown position";
     }
 }

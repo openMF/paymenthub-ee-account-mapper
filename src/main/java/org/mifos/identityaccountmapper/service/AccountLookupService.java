@@ -18,6 +18,7 @@ import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.exception.PayeeIdentityException;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
+import org.mifos.identityaccountmapper.util.LogSafe;
 import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,7 +68,8 @@ public class AccountLookupService {
                         .orElseThrow(() -> PayeeIdentityException.payeeIdentityNotFound(beneficiary.getPayeeIdentity()));
                 List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identityDetails.getMasterId());
                 if (paymentModalities.isEmpty()) {
-                    logger.warn("No payment modality registered for {}, leaving it out of the lookup", beneficiary.getPayeeIdentity());
+                    logger.warn("No payment modality registered for {}, leaving it out of the lookup",
+                            LogSafe.mask(beneficiary.getPayeeIdentity()));
                     return;
                 }
                 PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
@@ -89,7 +91,9 @@ public class AccountLookupService {
                                 paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModalityDetails.getModality()),
                                 beneficiary.getPayeeIdentity(), callbackURL);
                     } catch (Exception ex) {
-                        logger.error("Error during account validation for {}", beneficiary.getPayeeIdentity(), ex);
+                        // the exception's message can hold the AMS URL, which has the identity in its path
+                        logger.error("Error during account validation for {}: {}", LogSafe.mask(beneficiary.getPayeeIdentity()),
+                                ex.getClass().getName());
                         return;
                     }
                     if (!Boolean.TRUE.equals(accountValidate)) {
@@ -130,7 +134,7 @@ public class AccountLookupService {
 
         List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identityDetails.getMasterId());
         if (paymentModalities.isEmpty()) {
-            logger.warn("No payment modality registered for {}", payeeIdentity);
+            logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
             return false;
         }
         PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
@@ -153,7 +157,8 @@ public class AccountLookupService {
             accountValidate = accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
                     paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL);
         } catch (Exception ex) {
-            logger.error("Error during account validation", ex);
+            // the exception's message can hold the AMS URL, which has the identity in its path
+            logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), ex.getClass().getName());
             return false;
         }
 
