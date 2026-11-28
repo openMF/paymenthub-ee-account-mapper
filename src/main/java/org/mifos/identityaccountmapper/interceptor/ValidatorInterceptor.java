@@ -11,8 +11,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.connector.common.exception.PaymentHubErrorCategory;
 import org.mifos.connector.common.validation.ValidatorBuilder;
+import org.mifos.identityaccountmapper.api.implementation.AccountLookupApiController;
+import org.mifos.identityaccountmapper.api.implementation.AddPaymentModalityApiController;
+import org.mifos.identityaccountmapper.api.implementation.BatchAccountLookupApiController;
 import org.mifos.identityaccountmapper.api.implementation.RegisterBeneficiaryApiController;
 import org.mifos.identityaccountmapper.api.implementation.UpdateBeneficiaryApiController;
+import org.mifos.identityaccountmapper.api.implementation.UpdatePaymentModalityApiController;
 import org.mifos.identityaccountmapper.util.IdentityMapperValidatorsEnum;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -27,10 +31,12 @@ public class ValidatorInterceptor implements HandlerInterceptor {
     private static final String CALLBACK_URL = "X-CallbackURL";
     private static final String REGISTERING_INSTITUTION_ID = "X-Registering-Institution-ID";
 
-    // The two controllers whose requests carry these headers. The checks were
-    // written out twice, once per controller, with identical bodies.
+    // The controllers whose requests carry these headers. The lookups and the modality calls weren't checked, so a
+    // missing callback URL gave a 202 and no callback, and a missing institution looked every payee up as unknown
+    // (PHEE-505).
     private static final Set<Class<?>> VALIDATED_CONTROLLERS = Set.of(RegisterBeneficiaryApiController.class,
-            UpdateBeneficiaryApiController.class);
+            UpdateBeneficiaryApiController.class, AccountLookupApiController.class, BatchAccountLookupApiController.class,
+            AddPaymentModalityApiController.class, UpdatePaymentModalityApiController.class);
 
     private final ObjectMapper objectMapper;
 

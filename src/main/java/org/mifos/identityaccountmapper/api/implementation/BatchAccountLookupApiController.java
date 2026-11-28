@@ -31,6 +31,7 @@ public class BatchAccountLookupApiController implements BatchAccountLookupApi {
                     registeringInstitutionId);
 
         } catch (Exception e) {
+            log.error("Batch account lookup failed: {}", e.getClass().getName());
             log.error("ERROR in batch account lookup", e);
             ResponseDTO responseDTO = new ResponseDTO(FAILED_RESPONSE_CODE.getValue(), FAILED_RESPONSE_MESSAGE.getValue(),
                     requestDTO.getRequestID());

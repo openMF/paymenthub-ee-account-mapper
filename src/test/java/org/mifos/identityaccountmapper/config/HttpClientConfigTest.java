@@ -1,6 +1,7 @@
 package org.mifos.identityaccountmapper.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -38,6 +40,15 @@ class HttpClientConfigTest {
                 out.write(body);
             }
         });
+        server.createContext("/hang", exchange -> {
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.start();
     }
 
@@ -48,12 +59,25 @@ class HttpClientConfigTest {
 
     @Test
     void followsARedirectTheWayRestAssuredDid() throws Exception {
-        RestClient restClient = new HttpClientConfig().restClient(new HttpClientProperties(true, Duration.ofSeconds(5)));
+        RestClient restClient = new HttpClientConfig()
+                .restClient(new HttpClientProperties(true, Duration.ofSeconds(5), Duration.ofSeconds(5)));
 
         ResponseEntity<String> response = restClient.get().uri(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/moved"))
                 .retrieve().toEntity(String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getBody()).isEqualTo("ok");
+    }
+
+    /** PHEE-506: no read timeout, so five callback targets that never answered held the whole async pool. */
+    @Test
+    void givesUpOnATargetThatNeverAnswers() throws Exception {
+        RestClient restClient = new HttpClientConfig()
+                .restClient(new HttpClientProperties(false, Duration.ofSeconds(5), Duration.ofMillis(300)));
+        long started = System.nanoTime();
+
+        assertThatThrownBy(() -> restClient.put().uri(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hang")).body("{}")
+                .retrieve().toBodilessEntity()).isInstanceOf(ResourceAccessException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
     }
 }

@@ -2,7 +2,6 @@ package org.mifos.identityaccountmapper.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -22,7 +21,9 @@ import org.mifos.identityaccountmapper.util.UniqueIDGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class RegisterBeneficiaryService {
@@ -33,8 +34,11 @@ public class RegisterBeneficiaryService {
     private final SendCallbackService sendCallbackService;
     private final ObjectMapper objectMapper;
     private static final Logger logger = LoggerFactory.getLogger(RegisterBeneficiaryService.class);
+    private static final String ALREADY_REGISTERED = "Beneficiary already registered";
     @Autowired
     private BeneficiaryValidator beneficiaryValidator;
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Autowired
     public RegisterBeneficiaryService(MasterRepository masterRepository, ErrorTrackingRepository errorTrackingRepository,
@@ -49,93 +53,91 @@ public class RegisterBeneficiaryService {
     public PhErrorDTO registerBeneficiary(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
         PhErrorDTO phErrorDTO = beneficiaryValidator.validateCreateBeneficiary(requestBody);
         if (phErrorDTO == null) {
-            List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries();
-            List<ErrorTracking> errorTrackingsList = new ArrayList<>();
-
-            validateAndSaveBeneficiaries(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
-            CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(errorTrackingsList, requestBody.getRequestID());
-
+            String requestID = requestBody.getRequestID();
+            List<ErrorTracking> failures = new ArrayList<>();
+            List<BeneficiaryDTO> beneficiaries = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
+            for (BeneficiaryDTO beneficiary : beneficiaries) {
+                registerOne(beneficiary, requestID, registeringInstitutionId, failures);
+            }
+            CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(failures, requestID);
             try {
                 sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
             } catch (JsonProcessingException e) {
-                logger.error(e.getMessage());
+                logger.error("Could not write the registration callback for request {}", requestID, e);
             }
         }
         return phErrorDTO;
     }
 
-    @Transactional
-    private void validateAndSaveBeneficiaries(List<BeneficiaryDTO> beneficiariesList, RequestDTO request,
-            List<ErrorTracking> errorTrackingList, String registeringInstitutionId) {
-        beneficiariesList.stream().forEach(beneficiary -> {
-            String requestID = request.getRequestID();
-            Boolean beneficiaryExists = validateBeneficiary(beneficiary, requestID, errorTrackingList, registeringInstitutionId);
-            try {
-                if (!beneficiaryExists) {
-                    String masterId = UniqueIDGenerator.generateUniqueNumber(20);
-                    IdentityDetails identityDetails = new IdentityDetails(masterId, registeringInstitutionId,
-                            LocalDateTime.now(ZoneId.systemDefault()), beneficiary.getPayeeIdentity());
-                    this.masterRepository.save(identityDetails);
-                    PaymentModalityDetails paymentModalityDetails = new PaymentModalityDetails(masterId, beneficiary.getFinancialAddress(),
-                            beneficiary.getPaymentModality(), beneficiary.getBankingInstitutionCode());
-                    this.paymentModalityRepository.save(paymentModalityDetails);
-                }
-            } catch (RuntimeException e) {
-                try {
-                    ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
-                            beneficiary.getPaymentModality(), e.getMessage());
-                    this.errorTrackingRepository.save(errorTracking);
-                } catch (RuntimeException ex) {
-                    logger.error(e.getMessage());
-                } catch (Exception e2) {
-                    logger.error(e2.getMessage());
-                }
-            } catch (Exception e) {
-                logger.error(e.getMessage());
-            }
-        });
+    /**
+     * Registers one beneficiary, or adds why not to {@code failures}, which the callback lists.
+     *
+     * <ul>
+     * <li>A failed save was recorded in error_tracking but left out of the callback, so the caller was told the
+     * beneficiary was registered (PHEE-505).</li>
+     * <li>A missing payeeIdentity threw in a log line, the exception was swallowed, and the beneficiary was in neither
+     * list (PHEE-505).</li>
+     * <li>The identity and its modality are saved in one transaction: {@code @Transactional} on these private,
+     * self-invoked methods had no effect, so an identity could be committed without its modality (PHEE-506).</li>
+     * <li>A second registration of the same payee (a retry, or two at once) hits the UNIQUE index (V4) and is "already
+     * registered" (PHEE-506).</li>
+     * </ul>
+     */
+    private void registerOne(BeneficiaryDTO beneficiary, String requestID, String registeringInstitutionId, List<ErrorTracking> failures) {
+        String problem = problemWith(beneficiary, registeringInstitutionId);
+        if (problem != null) {
+            fail(failures, requestID, beneficiary, problem);
+            return;
+        }
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                String masterId = UniqueIDGenerator.generateUniqueNumber(20);
+                masterRepository.save(new IdentityDetails(masterId, registeringInstitutionId, LocalDateTime.now(ZoneId.systemDefault()),
+                        beneficiary.getPayeeIdentity()));
+                paymentModalityRepository.save(new PaymentModalityDetails(masterId, beneficiary.getFinancialAddress(),
+                        beneficiary.getPaymentModality(), beneficiary.getBankingInstitutionCode()));
+            });
+        } catch (DataIntegrityViolationException e) {
+            fail(failures, requestID, beneficiary, ALREADY_REGISTERED);
+        } catch (RuntimeException e) {
+            // the class only: a database message can hold the payee's values
+            logger.error("Could not register payee {} for request {}: {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestID,
+                    e.getClass().getName());
+            fail(failures, requestID, beneficiary, "Could not register the beneficiary");
+        }
     }
 
-    @Transactional
-    private Boolean validateBeneficiary(BeneficiaryDTO beneficiary, String requestID, List<ErrorTracking> errorTrackingList,
-            String registeringInstitutionId) {
-        Boolean beneficiaryExists = masterRepository.existsByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
-                registeringInstitutionId);
-        try {
-            if (beneficiaryExists) {
-                ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(), beneficiary.getPaymentModality(),
-                        "Beneficiary already registered");
-                errorTrackingList.add(errorTracking);
-                this.errorTrackingRepository.save(errorTracking);
-            } else {
-                logger.debug("Registering payee {} for request {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestID);
-                if (!beneficiaryValidator.validatePayeeIdentity(beneficiary.getPayeeIdentity())) {
-                    ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
-                            beneficiary.getPaymentModality(), "Payee Identity Invalid");
-                    errorTrackingList.add(errorTracking);
-                    beneficiaryExists = true;
-                } else if (!beneficiaryValidator.validatePaymentModality(beneficiary.getPaymentModality())) {
-                    ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
-                            beneficiary.getPaymentModality(), "Payee Modality Invalid");
-                    errorTrackingList.add(errorTracking);
-                    beneficiaryExists = true;
-                } else if (!beneficiaryValidator.validateBankingInstitutionCode(beneficiary.getPaymentModality(),
-                        beneficiary.getBankingInstitutionCode())) {
-                    ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
-                            beneficiary.getPaymentModality(), "Banking Institution Code Invalid");
-                    errorTrackingList.add(errorTracking);
-                    beneficiaryExists = true;
-
-                } else if (!beneficiaryValidator.validateFinancialAddress(beneficiary.getFinancialAddress())) {
-                    ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
-                            beneficiary.getPaymentModality(), "Financial Address Invalid");
-                    errorTrackingList.add(errorTracking);
-                    beneficiaryExists = true;
-                }
-            }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+    /** Why the beneficiary can't be registered, or null if it can. */
+    private String problemWith(BeneficiaryDTO beneficiary, String registeringInstitutionId) {
+        if (!beneficiaryValidator.validatePayeeIdentity(beneficiary.getPayeeIdentity())) {
+            return "Payee Identity Invalid";
         }
-        return beneficiaryExists;
+        if (masterRepository.existsByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(), registeringInstitutionId)) {
+            return ALREADY_REGISTERED;
+        }
+        if (!beneficiaryValidator.validatePaymentModality(beneficiary.getPaymentModality())) {
+            return "Payee Modality Invalid";
+        }
+        if (!beneficiaryValidator.validateBankingInstitutionCode(beneficiary.getPaymentModality(),
+                beneficiary.getBankingInstitutionCode())) {
+            return "Banking Institution Code Invalid";
+        }
+        if (!beneficiaryValidator.validateFinancialAddress(beneficiary.getFinancialAddress())) {
+            return "Financial Address Invalid";
+        }
+        return null;
+    }
+
+    /** Lists the failure for the callback, and records it in error_tracking. */
+    private void fail(List<ErrorTracking> failures, String requestID, BeneficiaryDTO beneficiary, String description) {
+        // error_tracking.payee_identity is NOT NULL: a missing identity is recorded as empty
+        String payeeIdentity = beneficiary.getPayeeIdentity() == null ? "" : beneficiary.getPayeeIdentity();
+        ErrorTracking errorTracking = new ErrorTracking(requestID, payeeIdentity, beneficiary.getPaymentModality(), description);
+        failures.add(errorTracking);
+        try {
+            errorTrackingRepository.save(errorTracking);
+        } catch (RuntimeException e) {
+            logger.error("Could not record a registration failure for request {}: {}", requestID, e.getClass().getName());
+        }
     }
 }

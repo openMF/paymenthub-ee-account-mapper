@@ -49,10 +49,21 @@ public class AddUpdatePaymentModalityService {
 
     @Async("asyncExecutor")
     public void addPaymentModality(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
-        List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries();
+        List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
         List<ErrorTracking> errorTrackingsList = new ArrayList<>();
-
-        validateAndAddPaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
+        try {
+            validateAndAddPaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
+        } catch (RuntimeException e) {
+            // an exception here was lost (@Async) and no callback came: every beneficiary not already listed fails
+            logger.error("Adding payment modalities for request {} failed: {}", requestBody.getRequestID(), e.getClass().getName());
+            for (BeneficiaryDTO beneficiary : beneficiaryList) {
+                if (errorTrackingsList.stream()
+                        .noneMatch(error -> java.util.Objects.equals(error.getPayeeIdentity(), beneficiary.getPayeeIdentity()))) {
+                    errorTrackingsList.add(new ErrorTracking(requestBody.getRequestID(), beneficiary.getPayeeIdentity(),
+                            beneficiary.getPaymentModality(), "Could not add the payment modality"));
+                }
+            }
+        }
         sendCallback(errorTrackingsList, requestBody.getRequestID(), callbackURL);
     }
 
@@ -81,7 +92,7 @@ public class AddUpdatePaymentModalityService {
         try {
             sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
         } catch (JsonProcessingException e) {
-            throw new RuntimeException(e);
+            logger.error("Could not write the payment modality callback for request {}", requestId, e);
         }
     }
 
@@ -102,7 +113,10 @@ public class AddUpdatePaymentModalityService {
             if (beneficiaryExists) {
                 PaymentModalityDetails paymentModality = fetchPaymentModalityDetails(beneficiary, registeringInstitutionId);
 
-                paymentModality.setModality(beneficiary.getPaymentModality());
+                // only the fields given: an update without paymentModality set the stored one to null (PHEE-506)
+                if (beneficiary.getPaymentModality() != null) {
+                    paymentModality.setModality(beneficiary.getPaymentModality());
+                }
                 if (beneficiary.getFinancialAddress() != null) {
                     paymentModality.setDestinationAccount(beneficiary.getFinancialAddress());
                 }

@@ -34,6 +34,7 @@ public class RegisterBeneficiaryApiController implements RegisterBeneficiaryApi 
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body((T) phErrorDTO);
             }
         } catch (Exception e) {
+            log.error("Registering beneficiaries failed: {}", e.getClass().getName());
             log.error("Internal Server Error in registerBeneficiary for requestID: {}", requestBody.getRequestID(), e); // <--
                                                                                                                         // ADD
                                                                                                                         // THIS

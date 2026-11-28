@@ -1,42 +1,33 @@
 package org.mifos.identityaccountmapper.util;
 
-import java.nio.charset.Charset;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.Random;
+import java.security.SecureRandom;
 
+/**
+ * Random identifiers. Both used java.util.Random with the current time: generateUniqueNumber took the first digits of
+ * currentTimeMillis(), so every callback in the same 10 ms got the same 12-digit requestID, and its random part wasn't
+ * padded, so a 20-digit master ID failed about 1 time in 10 (PHEE-506).
+ */
 public final class UniqueIDGenerator {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private UniqueIDGenerator() {}
 
+    /** {@code length} random decimal digits. */
     public static String generateUniqueNumber(int length) {
-        Random rand = new Random();
-        long timestamp = System.currentTimeMillis();
-        long randomLong = rand.nextLong(100000000);
-        String uniqueNumber = timestamp + "" + randomLong;
-        return uniqueNumber.substring(0, length);
+        StringBuilder digits = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            digits.append(RANDOM.nextInt(10));
+        }
+        return digits.toString();
     }
 
+    /** {@code length} random lower-case hex characters. */
     public static String generateUniqueID(int length) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            Random rand = new Random();
-            long timestamp = System.currentTimeMillis();
-            int randomInt = rand.nextInt(100000);
-            String input = timestamp + "" + randomInt;
-            byte[] hash = md.digest(input.getBytes(Charset.defaultCharset()));
-            String hashString = bytesToHex(hash);
-            return hashString.substring(0, length);
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException(e);
+        StringBuilder hex = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            hex.append(Character.forDigit(RANDOM.nextInt(16), 16));
         }
-    }
-
-    private static String bytesToHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder();
-        for (byte b : bytes) {
-            sb.append(String.format("%02x", b));
-        }
-        return sb.toString();
+        return hex.toString();
     }
 }

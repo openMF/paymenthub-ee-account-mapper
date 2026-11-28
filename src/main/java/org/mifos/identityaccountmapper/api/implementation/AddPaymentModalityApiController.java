@@ -7,6 +7,7 @@ import static org.mifos.identityaccountmapper.util.AccountMapperEnum.SUCCESS_RES
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.util.concurrent.ExecutionException;
+import lombok.extern.slf4j.Slf4j;
 import org.mifos.identityaccountmapper.api.definition.AddPaymentModalityApi;
 import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.data.ResponseDTO;
@@ -16,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
+@Slf4j
 @RestController
 public class AddPaymentModalityApiController implements AddPaymentModalityApi {
 
@@ -28,6 +30,7 @@ public class AddPaymentModalityApiController implements AddPaymentModalityApi {
         try {
             addUpdatePaymentModalityService.addPaymentModality(callbackURL, requestBody, registeringInstitutionId);
         } catch (Exception e) {
+            log.error("Adding payment modalities failed: {}", e.getClass().getName());
             ResponseDTO responseDTO = new ResponseDTO(FAILED_RESPONSE_CODE.getValue(), FAILED_RESPONSE_MESSAGE.getValue(),
                     requestBody.getRequestID());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(responseDTO);

@@ -7,6 +7,7 @@ import static org.mifos.identityaccountmapper.util.AccountMapperEnum.SUCCESS_RES
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.util.concurrent.ExecutionException;
+import lombok.extern.slf4j.Slf4j;
 import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.identityaccountmapper.api.definition.UpdateBeneficiaryApi;
 import org.mifos.identityaccountmapper.data.RequestDTO;
@@ -17,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
+@Slf4j
 @RestController
 public class UpdateBeneficiaryApiController implements UpdateBeneficiaryApi {
 
@@ -33,6 +35,7 @@ public class UpdateBeneficiaryApiController implements UpdateBeneficiaryApi {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body((T) phErrorDTO);
             }
         } catch (Exception e) {
+            log.error("Updating beneficiaries failed: {}", e.getClass().getName());
             ResponseDTO responseDTO = new ResponseDTO(FAILED_RESPONSE_CODE.getValue(), FAILED_RESPONSE_MESSAGE.getValue(),
                     requestBody.getRequestID());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body((T) responseDTO);

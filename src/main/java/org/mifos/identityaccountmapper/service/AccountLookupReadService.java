@@ -1,6 +1,5 @@
 package org.mifos.identityaccountmapper.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import org.mifos.identityaccountmapper.data.AccountLookupResponseDTO;
@@ -27,23 +26,13 @@ public class AccountLookupReadService {
     }
 
     /**
-     * Builds the response for this request from the payee's (cached) modalities. If the payee isn't registered, the
-     * error is sent to the callback URL and then rethrown.
+     * Builds the response for this request from the payee's (cached) modalities; throws if the payee isn't registered.
+     * It used to send the error itself, as a bare JSON string the caller couldn't correlate; the caller sends a lookup
+     * response with the requestId instead (PHEE-505).
      */
     public AccountLookupResponseDTO lookup(String payeeIdentity, String callbackURL, String requestId, String registeringInstitutionId,
             Boolean isValidated) {
-        PayeeModalities payee;
-        try {
-            payee = payeeModalityCache.find(payeeIdentity, registeringInstitutionId);
-        } catch (RuntimeException e) {
-            logger.error(e.getMessage());
-            try {
-                sendCallbackService.sendCallback(objectMapper.writeValueAsString(e.getMessage()), callbackURL);
-            } catch (JsonProcessingException ex) {
-                throw new RuntimeException(ex);
-            }
-            throw e;
-        }
+        PayeeModalities payee = payeeModalityCache.find(payeeIdentity, registeringInstitutionId);
         return new AccountLookupResponseDTO(requestId, payee.payeeIdentity(), new ArrayList<>(payee.paymentModalities()), isValidated);
     }
 }

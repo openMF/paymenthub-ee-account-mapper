@@ -55,6 +55,7 @@ public class HttpClientConfig {
         // matches the Apache client under RestAssured: it followed 301 and 302 only
         // for GET and HEAD, so a PUT callback that got one was not followed then either.
         requestFactory.setConnectTimeout(properties.connectTimeout());
+        requestFactory.setReadTimeout(properties.readTimeout());
         return RestClient.builder().requestFactory(requestFactory).build();
     }
 

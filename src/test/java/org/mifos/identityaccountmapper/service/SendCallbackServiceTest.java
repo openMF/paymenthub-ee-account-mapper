@@ -1,5 +1,6 @@
 package org.mifos.identityaccountmapper.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -43,5 +44,32 @@ class SendCallbackServiceTest {
 
         assertThatCode(() -> service.sendCallback("{}", "http://callback.example/notify")).doesNotThrowAnyException();
         server.verify();
+    }
+
+    @Test
+    void reportsANon2xxAnswerAsNotDelivered() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://callback.example/notify")).andRespond(withServerError());
+
+        assertThat(new SendCallbackService(builder.build()).sendCallback("{}", "http://callback.example/notify")).isFalse();
+    }
+
+    @Test
+    void reportsA2xxAnswerAsDelivered() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://callback.example/notify")).andRespond(withSuccess());
+
+        assertThat(new SendCallbackService(builder.build()).sendCallback("{}", "http://callback.example/notify")).isTrue();
+    }
+
+    /** PHEE-505: a failed connection or a malformed URL threw out of an @Async method and was lost. */
+    @Test
+    void doesNotThrowWhenTheTargetCannotBeReachedOrTheUrlIsMalformed() {
+        SendCallbackService service = new SendCallbackService(RestClient.builder().build());
+
+        assertThat(service.sendCallback("{}", "http://127.0.0.1:1/notify")).isFalse();
+        assertThat(service.sendCallback("{}", "not a url")).isFalse();
     }
 }
