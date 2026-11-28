@@ -27,7 +27,8 @@ spring:
       connection-timeout: 30000
       idle-timeout: 600000
       max-lifetime: 1800000
-      leak-detection-threshold: 2000
+      # a synchronous registration holds its connection while it sends the callback (30s read timeout)
+      leak-detection-threshold: 60000
       validation-timeout: 5000
 
 logging:

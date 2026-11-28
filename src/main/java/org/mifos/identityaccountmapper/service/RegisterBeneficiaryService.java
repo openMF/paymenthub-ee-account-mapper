@@ -13,6 +13,7 @@ import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.domain.ErrorTracking;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
+import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
 import org.mifos.identityaccountmapper.repository.ErrorTrackingRepository;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
@@ -37,12 +38,13 @@ public class RegisterBeneficiaryService {
     private static final String ALREADY_REGISTERED = "Beneficiary already registered";
     @Autowired
     private BeneficiaryValidator beneficiaryValidator;
-    @Autowired
-    private TransactionTemplate transactionTemplate;
+    private final TransactionTemplate transactionTemplate;
 
     @Autowired
     public RegisterBeneficiaryService(MasterRepository masterRepository, ErrorTrackingRepository errorTrackingRepository,
-            PaymentModalityRepository paymentModalityRepository, SendCallbackService sendCallbackService, ObjectMapper objectMapper) {
+            PaymentModalityRepository paymentModalityRepository, SendCallbackService sendCallbackService, ObjectMapper objectMapper,
+            TransactionTemplate transactionTemplate) {
+        this.transactionTemplate = transactionTemplate;
         this.masterRepository = masterRepository;
         this.errorTrackingRepository = errorTrackingRepository;
         this.paymentModalityRepository = paymentModalityRepository;
@@ -60,10 +62,15 @@ public class RegisterBeneficiaryService {
                 registerOne(beneficiary, requestID, registeringInstitutionId, failures);
             }
             CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(failures, requestID);
+            boolean delivered;
             try {
-                sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
+                delivered = sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
             } catch (JsonProcessingException e) {
                 logger.error("Could not write the registration callback for request {}", requestID, e);
+                delivered = false;
+            }
+            if (!delivered) {
+                throw new CallbackNotDeliveredException(callbackRequest);
             }
         }
         return phErrorDTO;
@@ -84,12 +91,12 @@ public class RegisterBeneficiaryService {
      * </ul>
      */
     private void registerOne(BeneficiaryDTO beneficiary, String requestID, String registeringInstitutionId, List<ErrorTracking> failures) {
-        String problem = problemWith(beneficiary, registeringInstitutionId);
-        if (problem != null) {
-            fail(failures, requestID, beneficiary, problem);
-            return;
-        }
         try {
+            String problem = problemWith(beneficiary, registeringInstitutionId);
+            if (problem != null) {
+                fail(failures, requestID, beneficiary, problem);
+                return;
+            }
             transactionTemplate.executeWithoutResult(status -> {
                 String masterId = UniqueIDGenerator.generateUniqueNumber(20);
                 masterRepository.save(new IdentityDetails(masterId, registeringInstitutionId, LocalDateTime.now(ZoneId.systemDefault()),
@@ -98,12 +105,28 @@ public class RegisterBeneficiaryService {
                         beneficiary.getPaymentModality(), beneficiary.getBankingInstitutionCode()));
             });
         } catch (DataIntegrityViolationException e) {
-            fail(failures, requestID, beneficiary, ALREADY_REGISTERED);
+            // a duplicate key is a second registration; a value too long is also a DataIntegrityViolation, so check
+            if (registered(beneficiary, registeringInstitutionId)) {
+                fail(failures, requestID, beneficiary, ALREADY_REGISTERED);
+            } else {
+                logger.error("Could not register payee {} for request {}: {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestID,
+                        e.getClass().getName());
+                fail(failures, requestID, beneficiary, "Could not register the beneficiary");
+            }
         } catch (RuntimeException e) {
             // the class only: a database message can hold the payee's values
             logger.error("Could not register payee {} for request {}: {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestID,
                     e.getClass().getName());
             fail(failures, requestID, beneficiary, "Could not register the beneficiary");
+        }
+    }
+
+    private boolean registered(BeneficiaryDTO beneficiary, String registeringInstitutionId) {
+        try {
+            return masterRepository.existsByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
+                    registeringInstitutionId);
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

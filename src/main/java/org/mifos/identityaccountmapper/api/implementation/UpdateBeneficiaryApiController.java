@@ -12,6 +12,7 @@ import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.identityaccountmapper.api.definition.UpdateBeneficiaryApi;
 import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.data.ResponseDTO;
+import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
 import org.mifos.identityaccountmapper.service.AddUpdatePaymentModalityService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -34,6 +35,8 @@ public class UpdateBeneficiaryApiController implements UpdateBeneficiaryApi {
             if (phErrorDTO != null) {
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body((T) phErrorDTO);
             }
+        } catch (CallbackNotDeliveredException e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body((T) e.callback());
         } catch (Exception e) {
             log.error("Updating beneficiaries failed: {}", e.getClass().getName());
             ResponseDTO responseDTO = new ResponseDTO(FAILED_RESPONSE_CODE.getValue(), FAILED_RESPONSE_MESSAGE.getValue(),

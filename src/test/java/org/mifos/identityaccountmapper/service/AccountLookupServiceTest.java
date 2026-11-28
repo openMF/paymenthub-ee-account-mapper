@@ -5,7 +5,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -17,13 +16,12 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mifos.identityaccountmapper.config.LookupProperties;
-import org.mifos.identityaccountmapper.data.AccountLookupResponseDTO;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
-import org.mifos.identityaccountmapper.data.PaymentModalityDTO;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
+import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -94,17 +92,20 @@ class AccountLookupServiceTest {
         assertThat(callback().get("requestId").asText()).isEqualTo("req-2");
     }
 
+    /**
+     * The single lookup asks the validator even with account_validation_enabled off: honouring the flag would turn the
+     * AMS check off in a default deployment.
+     */
     @Test
-    void withValidationOffTheSingleLookupDoesNotCallTheValidator() throws Exception {
+    void theSingleLookupStillAsksTheValidatorWithValidationOff() {
         registered("payee", "m1");
-        when(readService.lookup(eq("payee"), eq(CALLBACK), eq("req-3"), eq(INSTITUTION), any()))
-                .thenAnswer(call -> new AccountLookupResponseDTO("req-3", "payee",
-                        List.of(new PaymentModalityDTO("00", "acc-payee", "bank-a")), call.getArgument(4)));
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(any(), any(), any(), any(), any())).thenReturn(true);
 
-        service(false).accountLookup(CALLBACK, "payee", "00", "req-3", INSTITUTION);
-
-        verify(applicationContext, never()).getBean(anyString());
-        assertThat(callback().get("isValidated").asBoolean()).isTrue();
+        assertThat(service(false).accountlookupHelper(CALLBACK, "payee", "00", new IdentityDetails("m1", INSTITUTION, CREATED, "payee")))
+                .isTrue();
+        verify(validator).validateAccount(any(), any(), any(), any(), any());
     }
 
     @Test

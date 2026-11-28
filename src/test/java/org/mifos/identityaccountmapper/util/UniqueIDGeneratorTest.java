@@ -24,7 +24,7 @@ class UniqueIDGeneratorTest {
     }
 
     @Test
-    void twelveDigitCallbackIdsDoNotCollideWithinAMillisecond() {
+    void twelveDigitCallbackIdsAreRandomNotTheClock() {
         Set<String> seen = new HashSet<>();
         for (int i = 0; i < 1000; i++) {
             seen.add(UniqueIDGenerator.generateUniqueNumber(12));

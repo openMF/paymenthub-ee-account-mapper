@@ -148,11 +148,9 @@ public class AccountLookupService {
             logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
             return false;
         }
-        // account_validation_enabled applied to the batch lookup only; the single lookup always called the validator
-        // (PHEE-506). With validation off, a registered modality counts as validated, as in the batch lookup.
-        if (!lookupProperties.accountValidationEnabled()) {
-            return true;
-        }
+        // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
+        // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
+        // it's false: left for a decision.
         if (!paymentModalityCodes.contains(paymentModality)) {
             paymentModality = getValueByKey(paymentModality);
         }

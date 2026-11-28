@@ -32,11 +32,15 @@ public class ValidatorInterceptor implements HandlerInterceptor {
     private static final String REGISTERING_INSTITUTION_ID = "X-Registering-Institution-ID";
 
     // The controllers whose requests carry these headers. The lookups and the modality calls weren't checked, so a
-    // missing callback URL gave a 202 and no callback, and a missing institution looked every payee up as unknown
-    // (PHEE-505).
+    // missing callback URL gave a 202 and no callback (PHEE-505).
     private static final Set<Class<?>> VALIDATED_CONTROLLERS = Set.of(RegisterBeneficiaryApiController.class,
             UpdateBeneficiaryApiController.class, AccountLookupApiController.class, BatchAccountLookupApiController.class,
             AddPaymentModalityApiController.class, UpdatePaymentModalityApiController.class);
+
+    // bulk-processor's batch intake takes the institution as optional, and only logs a non-2xx from the batch lookup,
+    // so a 400 here would leave the batch waiting for ever. Without it, every payee is unknown and the callback says
+    // so.
+    private static final Set<Class<?>> INSTITUTION_OPTIONAL = Set.of(BatchAccountLookupApiController.class);
 
     private final ObjectMapper objectMapper;
 
@@ -57,9 +61,11 @@ public class ValidatorInterceptor implements HandlerInterceptor {
         validatorBuilder.reset().resource(RESOURCE).parameter(CALLBACK_URL).value(request.getHeader(CALLBACK_URL))
                 .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_CALLBACK_URL);
 
-        validatorBuilder.reset().resource(RESOURCE).parameter(REGISTERING_INSTITUTION_ID)
-                .value(request.getHeader(REGISTERING_INSTITUTION_ID))
-                .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_REGISTERING_INSTITUTION_ID);
+        if (!INSTITUTION_OPTIONAL.contains(handlerMethod.getBeanType())) {
+            validatorBuilder.reset().resource(RESOURCE).parameter(REGISTERING_INSTITUTION_ID)
+                    .value(request.getHeader(REGISTERING_INSTITUTION_ID))
+                    .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_REGISTERING_INSTITUTION_ID);
+        }
 
         if (!validatorBuilder.hasError()) {
             return true;

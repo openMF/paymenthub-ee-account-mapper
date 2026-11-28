@@ -124,9 +124,8 @@ class RegistrationIntegrityTest {
             }
         };
         RegisterBeneficiaryService service = new RegisterBeneficiaryService(masterRepository, errorTrackingRepository,
-                paymentModalityRepository, sendCallbackService, objectMapper);
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
         ReflectionTestUtils.setField(service, "beneficiaryValidator", validator);
-        ReflectionTestUtils.setField(service, "transactionTemplate", new TransactionTemplate(transactionManager));
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
