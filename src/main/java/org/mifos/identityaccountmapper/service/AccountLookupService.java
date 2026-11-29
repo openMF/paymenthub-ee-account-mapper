@@ -153,7 +153,10 @@ public class AccountLookupService {
         if (modalityCode == null) {
             // not a modality: "not validated", which the caller gets as a failed lookup, rather than a null to the
             // validator
-            logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality);
+            // the modality is the caller's query parameter: logged with only safe characters, so it can't forge log
+            // lines
+            logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality == null ? null
+                    : paymentModality.replaceAll("[^A-Za-z0-9_-]", "?").substring(0, Math.min(paymentModality.length(), 32)));
             return false;
         }
         return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
