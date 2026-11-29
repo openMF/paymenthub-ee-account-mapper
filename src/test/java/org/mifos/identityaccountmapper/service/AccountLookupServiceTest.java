@@ -149,4 +149,13 @@ class AccountLookupServiceTest {
 
         verify(validator).validateAccount(any(), any(), eq("WALLET_ID"), any(), any());
     }
+
+    @Test
+    void anUnknownModalityIsNotValidatedAndTheValidatorIsNotAsked() {
+        registered("payee", "m1");
+
+        assertThat(service(true).accountlookupHelper(CALLBACK, "payee", "IBAN", new IdentityDetails("m1", INSTITUTION, CREATED, "payee")))
+                .isFalse();
+        verify(applicationContext, never()).getBean(anyString());
+    }
 }

@@ -149,7 +149,14 @@ public class AccountLookupService {
         // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
         // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
         // it's false: left for a decision.
-        return validated(paymentModalities.get(0), toCode(paymentModality), payeeIdentity, callbackURL);
+        String modalityCode = toCode(paymentModality);
+        if (modalityCode == null) {
+            // not a modality: "not validated", which the caller gets as a failed lookup, rather than a null to the
+            // validator
+            logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality);
+            return false;
+        }
+        return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
     }
 
     /**
