@@ -133,4 +133,20 @@ class AccountLookupServiceTest {
         assertThat(callback.get("beneficiaryDTOList")).singleElement()
                 .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("good"));
     }
+
+    /** PHEE-505: modalities 03 and 04 reached the validator as null. */
+    @Test
+    void everyModalityCodeReachesTheValidatorAsItsName() {
+        assertThat(AccountLookupService.toCode("03")).isEqualTo("03");
+        assertThat(AccountLookupService.toCode("04")).isEqualTo("04");
+        assertThat(AccountLookupService.toCode("MSISDN")).isEqualTo("01");
+        registered("payee", "m1");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(any(), any(), any(), any(), any())).thenReturn(true);
+
+        service(true).accountlookupHelper(CALLBACK, "payee", "03", new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+
+        verify(validator).validateAccount(any(), any(), eq("WALLET_ID"), any(), any());
+    }
 }

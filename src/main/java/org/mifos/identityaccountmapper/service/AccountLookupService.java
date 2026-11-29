@@ -6,10 +6,8 @@ import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getValueB
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.mifos.identityaccountmapper.config.LookupProperties;
 import org.mifos.identityaccountmapper.data.AccountLookupResponseDTO;
@@ -20,6 +18,7 @@ import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
 import org.mifos.identityaccountmapper.util.LogSafe;
+import org.mifos.identityaccountmapper.util.PaymentModalityEnum;
 import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +42,6 @@ public class AccountLookupService {
     private ApplicationContext applicationContext;
 
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupService.class);
-    private final Set<String> paymentModalityCodes = new HashSet<>(Set.of("00", "01", "02"));
 
     @Autowired
     public AccountLookupService(MasterRepository masterRepository, PaymentModalityRepository paymentModalityRepository,
@@ -151,10 +149,7 @@ public class AccountLookupService {
         // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
         // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
         // it's false: left for a decision.
-        if (!paymentModalityCodes.contains(paymentModality)) {
-            paymentModality = getValueByKey(paymentModality);
-        }
-        return validated(paymentModalities.get(0), paymentModality, payeeIdentity, callbackURL);
+        return validated(paymentModalities.get(0), toCode(paymentModality), payeeIdentity, callbackURL);
     }
 
     /**
@@ -196,5 +191,18 @@ public class AccountLookupService {
 
     public String fetchPaymentModality(String paymentModality) {
         return getKeyByValue(paymentModality);
+    }
+
+    /**
+     * The modality as its code ("00".."04"): a code is kept, a name (MSISDN, WALLET_ID...) is converted. Only 00, 01
+     * and 02 were recognised as codes, so 03 and 04 were looked up as names, and the validator got null (PHEE-505).
+     */
+    static String toCode(String paymentModality) {
+        for (PaymentModalityEnum modality : PaymentModalityEnum.values()) {
+            if (modality.getValue().equals(paymentModality)) {
+                return paymentModality;
+            }
+        }
+        return getValueByKey(paymentModality);
     }
 }
