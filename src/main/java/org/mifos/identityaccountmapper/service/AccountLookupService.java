@@ -180,8 +180,8 @@ public class AccountLookupService {
             return Boolean.TRUE.equals(accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
                     paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL));
         } catch (Exception ex) {
-            // the exception's message can hold the AMS URL, which has the identity in its path
-            logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), ex.getClass().getName());
+            // the message says why (connection refused, TLS handshake ...); describe masks the identity in it
+            logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), LogSafe.describe(ex, payeeIdentity));
             return false;
         }
     }

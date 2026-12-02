@@ -52,8 +52,10 @@ public class GSMAAccountValidation extends AccountValidationService {
             response = restClient.get().uri(URI.create(gsmaConnectorContactPoint + endpoint)).header("Platform-TenantId", tenant).retrieve()
                     .onStatus(status -> true, GSMAAccountValidation::keepTheResponse).toEntity(String.class);
         } catch (RestClientException | IllegalArgumentException e) {
-            // RestClient's message holds the URL, which has the payee identity in its path; it is logged by the caller
-            throw new IllegalStateException("AMS account-status call failed: " + e.getClass().getSimpleName());
+            // RestClient's own message holds the URL, which has the payee identity in its path, so neither it nor the
+            // exception (as the cause) is kept. The root cause is what an operator needs to tell a refused connection,
+            // an unknown host and a failed TLS handshake apart, so its type and message go in, scrubbed.
+            throw new IllegalStateException("AMS account-status call failed: " + describeFailure(e, endpoint, payeeIdentity));
         }
 
         if (response.getStatusCode().value() != 200) {
@@ -68,5 +70,37 @@ public class GSMAAccountValidation extends AccountValidationService {
         // The unused `responseMap.get("fieldName").toString()` that stood here threw a NullPointerException on every
         // call (the AMS account-status response has no such field), so this check was never reached.
         return "savingsAccountStatusType.active".equals(responseMap.get("accountStatus"));
+    }
+
+    private static final int MAX_DETAIL = 300;
+
+    /**
+     * The failure without the payee identity: {@code "ResourceAccessException caused by SSLHandshakeException: PKIX path
+     * building failed: ..."}. The outer exception's message is left out (RestClient puts the request URL in it); the root
+     * cause's message is kept with the request path and the identity replaced, in case they appear in it.
+     */
+    static String describeFailure(Throwable e, String requestPath, String payeeIdentity) {
+        Throwable root = e;
+        for (int depth = 0; root.getCause() != null && root.getCause() != root && depth < 10; depth++) {
+            root = root.getCause();
+        }
+        String outer = e.getClass().getSimpleName();
+        if (root == e) {
+            return outer;
+        }
+        String detail = outer + " caused by " + root.getClass().getSimpleName();
+        String message = root.getMessage();
+        if (message == null || message.isBlank()) {
+            return detail;
+        }
+        message = message.replace(requestPath, "<account-status path>");
+        if (payeeIdentity != null && !payeeIdentity.isEmpty()) {
+            message = message.replace(payeeIdentity, "<payee identity>")
+                    .replace(UriUtils.encodePathSegment(payeeIdentity, StandardCharsets.UTF_8), "<payee identity>");
+        }
+        if (message.length() > MAX_DETAIL) {
+            message = message.substring(0, MAX_DETAIL) + "...";
+        }
+        return detail + ": " + message;
     }
 }

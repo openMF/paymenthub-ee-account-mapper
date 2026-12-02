@@ -72,7 +72,30 @@ class GSMAAccountValidationTest {
         server.stop(0); // connection refused
 
         assertThatThrownBy(() -> validation.validateAccount("acc-1", "greenbank", "MSISDN", "0495822412", "http://callback"))
-                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("0495822412").hasNoCause();
+                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("0495822412").hasNoCause()
+                // PHEE-514 review: the class name alone ("IllegalStateException") couldn't tell a refused connection
+                // from a TLS failure, so the root cause stays in the message
+                .hasMessageContaining("ConnectException");
+    }
+
+    @Test
+    void theRootCauseIsKeptWithTheIdentityScrubbedOut() {
+        String path = "/ams/accounts/MSISDN/0495%20822412/status";
+        Exception failure = new org.springframework.web.client.ResourceAccessException(
+                "I/O error on GET request for \"http://ams" + path + "\": handshake failed",
+                new java.io.IOException("handshake failed for " + path + " (payee 0495 822412)",
+                        new javax.net.ssl.SSLHandshakeException("PKIX path building failed for 0495%20822412")));
+
+        String detail = GSMAAccountValidation.describeFailure(failure, path, "0495 822412");
+
+        assertThat(detail).startsWith("ResourceAccessException caused by SSLHandshakeException: PKIX path building failed")
+                .doesNotContain("0495").doesNotContain("822412").doesNotContain("http://ams");
+    }
+
+    @Test
+    void aFailureWithNoCauseIsJustItsType() {
+        assertThat(GSMAAccountValidation.describeFailure(new IllegalArgumentException("Illegal character in path: 0495822412"),
+                "/x", "0495822412")).isEqualTo("IllegalArgumentException");
     }
 
     @Test
