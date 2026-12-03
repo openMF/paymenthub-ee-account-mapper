@@ -30,7 +30,8 @@ public class AccountLookupWorkers {
             logger.info("Job '{}' started from process '{}' with key {}", job.getType(), job.getBpmnProcessId(), job.getKey());
             Map<String, Object> existingVariables = job.getVariablesAsMap();
 
-            logger.debug("Zeebe variables: {}", existingVariables);
+            // the values include payeePartyId: log the names only
+            logger.debug("Zeebe variables: {}", existingVariables.keySet());
 
             client.newCompleteCommand(job.getKey()).send();
         }).name(WORKER_ACCOUNT_LOOKUP_CALLBACK.getValue()).maxJobsActive(zeebeProperties.client().evenlyAllocatedMaxJobs()).open();

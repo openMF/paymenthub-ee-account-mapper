@@ -19,8 +19,7 @@ spring:
 
   datasource:
     url: jdbc:mysql://operationsmysql:3306/identity_account_mapper
-    username: root
-    password: mysql
+    # no default credentials: set SPRING_DATASOURCE_USERNAME and SPRING_DATASOURCE_PASSWORD (DatasourceCredentialsCheck)
     driver-class-name: com.mysql.cj.jdbc.Driver
   hikari:
     minimum-idle: 5

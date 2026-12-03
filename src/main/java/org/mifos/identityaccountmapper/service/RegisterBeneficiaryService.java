@@ -17,6 +17,7 @@ import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.repository.ErrorTrackingRepository;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
+import org.mifos.identityaccountmapper.util.LogSafe;
 import org.mifos.identityaccountmapper.util.UniqueIDGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -107,7 +108,7 @@ public class RegisterBeneficiaryService {
                 errorTrackingList.add(errorTracking);
                 this.errorTrackingRepository.save(errorTracking);
             } else {
-                logger.info("payee Identity {} {}", beneficiary.getPayeeIdentity(), beneficiary.getPayeeIdentity().length());
+                logger.debug("Registering payee {} for request {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestID);
                 if (!beneficiaryValidator.validatePayeeIdentity(beneficiary.getPayeeIdentity())) {
                     ErrorTracking errorTracking = new ErrorTracking(requestID, beneficiary.getPayeeIdentity(),
                             beneficiary.getPaymentModality(), "Payee Identity Invalid");

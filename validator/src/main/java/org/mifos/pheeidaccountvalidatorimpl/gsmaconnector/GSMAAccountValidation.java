@@ -3,6 +3,7 @@ package org.mifos.pheeidaccountvalidatorimpl.gsmaconnector;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
 import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
@@ -12,6 +13,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.util.UriUtils;
 
 @Slf4j
 @Service(value = "gsma")
@@ -40,11 +43,18 @@ public class GSMAAccountValidation extends AccountValidationService {
             String callbackURL) {
         // Fill a local copy: writing the result back into the singleton's template removed the placeholders after the
         // first call, so every later lookup queried the first identity's account.
-        String endpoint = accountStatusEndpoint.replace("identifierType", paymentModality).replace("identifierId", payeeIdentity);
+        // encoded, so an identity with a space or slash can't break the URI or change the path
+        String endpoint = accountStatusEndpoint.replace("identifierType", UriUtils.encodePathSegment(paymentModality, StandardCharsets.UTF_8))
+                .replace("identifierId", UriUtils.encodePathSegment(payeeIdentity, StandardCharsets.UTF_8));
 
-        ResponseEntity<String> response = restClient.get().uri(URI.create(gsmaConnectorContactPoint + endpoint))
-                .header("Platform-TenantId", tenant).retrieve()
-                .onStatus(status -> true, GSMAAccountValidation::keepTheResponse).toEntity(String.class);
+        ResponseEntity<String> response;
+        try {
+            response = restClient.get().uri(URI.create(gsmaConnectorContactPoint + endpoint)).header("Platform-TenantId", tenant).retrieve()
+                    .onStatus(status -> true, GSMAAccountValidation::keepTheResponse).toEntity(String.class);
+        } catch (RestClientException | IllegalArgumentException e) {
+            // RestClient's message holds the URL, which has the payee identity in its path; it is logged by the caller
+            throw new IllegalStateException("AMS account-status call failed: " + e.getClass().getSimpleName());
+        }
 
         if (response.getStatusCode().value() != 200) {
             return false;

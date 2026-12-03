@@ -1,6 +1,7 @@
 package org.mifos.pheeidaccountvalidatorimpl.gsmaconnector;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -28,7 +29,7 @@ class GSMAAccountValidationTest {
     void startStubAms() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
-            requestedPaths.add(exchange.getRequestURI().getPath());
+            requestedPaths.add(exchange.getRequestURI().getRawPath());
             byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -63,6 +64,23 @@ class GSMAAccountValidationTest {
 
         responseBody = "{\"accountStatus\":\"savingsAccountStatusType.closed\"}";
         assertThat(validation.validateAccount("acc-1", "greenbank", "MSISDN", "alice", "http://callback")).isFalse();
+    }
+
+    /** PHEE-514: RestClient's error message holds the URL, whose path is the payee identity. */
+    @Test
+    void aFailedCallDoesNotPutTheIdentityInTheException() {
+        server.stop(0); // connection refused
+
+        assertThatThrownBy(() -> validation.validateAccount("acc-1", "greenbank", "MSISDN", "0495822412", "http://callback"))
+                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("0495822412").hasNoCause();
+    }
+
+    @Test
+    void theIdentityIsEncodedIntoThePath() {
+        validateIgnoringOutcome("0495 822/412");
+
+        // one path segment: the slash can't add a level to the path
+        assertThat(requestedPaths).containsExactly("/ams/accounts/MSISDN/0495%20822%2F412/status");
     }
 
     private void validateIgnoringOutcome(String payeeIdentity) {

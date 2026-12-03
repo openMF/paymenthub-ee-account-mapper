@@ -8,11 +8,12 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * Settings of the shared outgoing HTTP client.
  *
  * <p>
- * {@code trust-all} defaults to true because that is what the code did before: both call sites built a RestAssured
- * specification with {@code relaxedHTTPSValidation()}. It is a property now so a deployment whose targets have real
- * certificates can turn it off, instead of the choice being compiled in.
+ * {@code trust-all} turns certificate and hostname checking off for HTTPS calls. It defaults to false: with it on, the
+ * callbacks (which carry payee identities and financial addresses) and the GSMA validator's AMS answers can be read or
+ * forged by anyone on the path. A deployment that calls HTTPS targets with self-signed certificates can set it
+ * deliberately; the service then logs a WARN at startup.
  * </p>
  */
 @ConfigurationProperties(prefix = "http.client")
-public record HttpClientProperties(@DefaultValue("true") boolean trustAll, @DefaultValue("30s") Duration connectTimeout) {
+public record HttpClientProperties(@DefaultValue("false") boolean trustAll, @DefaultValue("30s") Duration connectTimeout) {
 }

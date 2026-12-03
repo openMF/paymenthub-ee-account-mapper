@@ -16,6 +16,7 @@ import org.mifos.identityaccountmapper.exception.PayeeIdentityException;
 import org.mifos.identityaccountmapper.repository.ErrorTrackingRepository;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
+import org.mifos.identityaccountmapper.util.LogSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -158,8 +159,8 @@ public class AddUpdatePaymentModalityService {
         IdentityDetails identityDetails = masterRepository
                 .findByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(), registeringInstitutionId)
                 .orElseThrow(() -> PayeeIdentityException.payeeIdentityNotFound(beneficiary.getPayeeIdentity()));
-        return paymentModalityRepository.findByMasterId(identityDetails.getMasterId()).stream().findFirst()
-                .orElseThrow(() -> new IllegalStateException("No payment modality registered for " + beneficiary.getPayeeIdentity()));
+        return paymentModalityRepository.findByMasterId(identityDetails.getMasterId()).stream().findFirst().orElseThrow(
+                () -> new IllegalStateException("No payment modality registered for " + LogSafe.mask(beneficiary.getPayeeIdentity())));
     }
 
     @Transactional
