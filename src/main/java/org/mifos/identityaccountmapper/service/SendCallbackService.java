@@ -27,13 +27,38 @@ public class SendCallbackService {
         this.restClient = restClient;
     }
 
-    public void sendCallback(String body, String callbackURL) {
+    /**
+     * Sends the callback once. A non-2xx answer was logged at DEBUG only, and a failed connection or a malformed URL
+     * threw out of an {@code @Async} method, where it was lost (PHEE-505): both are logged at WARN now, with
+     * the target's host; the caller's work isn't undone.
+     *
+     * @return whether the target answered 2xx
+     */
+    public boolean sendCallback(String body, String callbackURL) {
+        String host = hostOf(callbackURL);
         // the body carries payee identities and financial addresses: log its size, not its content
-        logger.debug("Sending callback of {} characters to {}", body.length(), URI.create(callbackURL).getHost());
-        ResponseEntity<String> response = restClient.put().uri(URI.create(callbackURL)).contentType(MediaType.APPLICATION_JSON).body(body)
-                .retrieve().onStatus(status -> true, SendCallbackService::keepTheResponse).toEntity(String.class);
+        logger.debug("Sending callback of {} characters to {}", body.length(), host);
+        try {
+            ResponseEntity<String> response = restClient.put().uri(URI.create(callbackURL)).contentType(MediaType.APPLICATION_JSON)
+                    .body(body).retrieve().onStatus(status -> true, SendCallbackService::keepTheResponse).toEntity(String.class);
+            if (!response.getStatusCode().is2xxSuccessful()) {
+                logger.warn("Callback to {} answered {}", host, response.getStatusCode().value());
+                return false;
+            }
+            logger.debug("Callback to {} answered {}", host, response.getStatusCode().value());
+            return true;
+        } catch (RuntimeException e) {
+            logger.warn("Callback to {} failed: {}", host, e.getClass().getSimpleName());
+            return false;
+        }
+    }
 
-        logger.debug("Callback to {} answered {}", URI.create(callbackURL).getHost(), response.getStatusCode().value());
+    private static String hostOf(String callbackURL) {
+        try {
+            return URI.create(callbackURL).getHost();
+        } catch (RuntimeException e) {
+            return "(invalid URL)";
+        }
     }
 
     /**

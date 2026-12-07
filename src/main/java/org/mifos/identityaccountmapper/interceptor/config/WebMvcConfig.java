@@ -18,5 +18,6 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(validatorInterceptor).addPathPatterns("/beneficiary");
         registry.addInterceptor(validatorInterceptor).addPathPatterns("/accountLookup");
+        registry.addInterceptor(validatorInterceptor).addPathPatterns("/paymentModality");
     }
 }

@@ -12,6 +12,7 @@ import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.domain.ErrorTracking;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
+import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
 import org.mifos.identityaccountmapper.exception.PayeeIdentityException;
 import org.mifos.identityaccountmapper.repository.ErrorTrackingRepository;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
@@ -49,28 +50,44 @@ public class AddUpdatePaymentModalityService {
 
     @Async("asyncExecutor")
     public void addPaymentModality(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
-        List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries();
+        List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
         List<ErrorTracking> errorTrackingsList = new ArrayList<>();
-
-        validateAndAddPaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
+        int processed = 0;
+        try {
+            for (BeneficiaryDTO beneficiary : beneficiaryList) {
+                validateAndAddPaymentModality(beneficiary, requestBody.getRequestID(), errorTrackingsList, registeringInstitutionId);
+                processed++;
+            }
+        } catch (RuntimeException e) {
+            // an exception here was lost (@Async) and no callback came: the beneficiaries not yet processed fail
+            logger.error("Adding payment modalities for request {} failed: {}", requestBody.getRequestID(), e.getClass().getName());
+            for (BeneficiaryDTO beneficiary : beneficiaryList.subList(processed, beneficiaryList.size())) {
+                errorTrackingsList.add(new ErrorTracking(requestBody.getRequestID(), beneficiary.getPayeeIdentity(),
+                        beneficiary.getPaymentModality(), "Could not add the payment modality"));
+            }
+        }
         sendCallback(errorTrackingsList, requestBody.getRequestID(), callbackURL);
     }
 
     public PhErrorDTO updatePaymentModality(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
         PhErrorDTO phErrorDTO = beneficiaryValidator.validateCreateBeneficiary(requestBody);
         if (phErrorDTO == null) {
-            List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries();
+            List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
             List<ErrorTracking> errorTrackingsList = new ArrayList<>();
 
             validateAndUpdatePaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
             CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(errorTrackingsList, requestBody.getRequestID());
 
+            boolean delivered;
             try {
-                sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
+                delivered = sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
             } catch (JsonProcessingException e) {
-                logger.error(e.getMessage());
+                logger.error("Could not write the update callback for request {}", requestBody.getRequestID(), e);
+                delivered = false;
             }
-
+            if (!delivered) {
+                throw new CallbackNotDeliveredException(callbackRequest);
+            }
         }
         return phErrorDTO;
     }
@@ -81,7 +98,7 @@ public class AddUpdatePaymentModalityService {
         try {
             sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
         } catch (JsonProcessingException e) {
-            throw new RuntimeException(e);
+            logger.error("Could not write the payment modality callback for request {}", requestId, e);
         }
     }
 
@@ -102,7 +119,10 @@ public class AddUpdatePaymentModalityService {
             if (beneficiaryExists) {
                 PaymentModalityDetails paymentModality = fetchPaymentModalityDetails(beneficiary, registeringInstitutionId);
 
-                paymentModality.setModality(beneficiary.getPaymentModality());
+                // only the fields given: an update without paymentModality set the stored one to null (PHEE-506)
+                if (beneficiary.getPaymentModality() != null) {
+                    paymentModality.setModality(beneficiary.getPaymentModality());
+                }
                 if (beneficiary.getFinancialAddress() != null) {
                     paymentModality.setDestinationAccount(beneficiary.getFinancialAddress());
                 }
@@ -118,14 +138,11 @@ public class AddUpdatePaymentModalityService {
         }
     }
 
-    private void validateAndAddPaymentModality(List<BeneficiaryDTO> beneficiaryList, RequestDTO request,
-            List<ErrorTracking> errorTrackingList, String registeringInstitutionId) {
-        beneficiaryList.stream().forEach(beneficiary -> {
-            String requestID = request.getRequestID();
-            Boolean beneficiaryExists = validateBeneficiary(beneficiary, requestID, errorTrackingList, registeringInstitutionId);
-            addModalityDetails(beneficiary, beneficiaryExists, errorTrackingList, requestID, beneficiary.getPayeeIdentity(),
-                    registeringInstitutionId);
-        });
+    private void validateAndAddPaymentModality(BeneficiaryDTO beneficiary, String requestID, List<ErrorTracking> errorTrackingList,
+            String registeringInstitutionId) {
+        Boolean beneficiaryExists = validateBeneficiary(beneficiary, requestID, errorTrackingList, registeringInstitutionId);
+        addModalityDetails(beneficiary, beneficiaryExists, errorTrackingList, requestID, beneficiary.getPayeeIdentity(),
+                registeringInstitutionId);
     }
 
     @Transactional

@@ -1,0 +1,196 @@
+package org.mifos.identityaccountmapper.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
+import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
+import org.mifos.identityaccountmapper.data.RequestDTO;
+import org.mifos.identityaccountmapper.domain.IdentityDetails;
+import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
+import org.mifos.identityaccountmapper.service.AddUpdatePaymentModalityService;
+import org.mifos.identityaccountmapper.service.BeneficiaryValidator;
+import org.mifos.identityaccountmapper.service.FetchBeneficiariesService;
+import org.mifos.identityaccountmapper.service.PayeeModalityCache;
+import org.mifos.identityaccountmapper.service.RegisterBeneficiaryService;
+import org.mifos.identityaccountmapper.service.SendCallbackService;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * PHEE-506: the V4 UNIQUE indexes, and what the services do with them, against MySQL. Each test commits (no
+ * test transaction), so two threads see each other's rows.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Testcontainers(disabledWithoutDocker = true)
+class RegistrationIntegrityTest {
+
+    private static final LocalDateTime CREATED = LocalDateTime.of(2026, 1, 1, 0, 0);
+
+    private static final String INSTITUTION = "tenant-a";
+    private static final String CALLBACK = "http://callback.example/register";
+
+    @SpringBootConfiguration
+    @EntityScan(basePackageClasses = PaymentModalityDetails.class)
+    @EnableJpaRepositories(basePackageClasses = PaymentModalityRepository.class)
+    static class JpaOnly {}
+
+    @DynamicPropertySource
+    static void mysql(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", () -> MySqlTestDatabase.urlFor("integrity"));
+        registry.add("spring.datasource.username", () -> "root");
+        registry.add("spring.datasource.password", () -> MySqlTestDatabase.ROOT_PASSWORD);
+    }
+
+    @Autowired
+    private MasterRepository masterRepository;
+    @Autowired
+    private PaymentModalityRepository paymentModalityRepository;
+    @Autowired
+    private ErrorTrackingRepository errorTrackingRepository;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final SendCallbackService sendCallbackService = mock(SendCallbackService.class);
+
+    @BeforeEach
+    void emptyTables() {
+        paymentModalityRepository.deleteAll();
+        masterRepository.deleteAll();
+        errorTrackingRepository.deleteAll();
+        when(sendCallbackService.sendCallback(anyString(), anyString())).thenReturn(true);
+        when(sendCallbackService.createRequestBody(org.mockito.ArgumentMatchers.anyList(), anyString())).thenCallRealMethod();
+    }
+
+    @Test
+    void theDatabaseRejectsASecondIdentityForTheSamePayee() {
+        masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+
+        assertThatThrownBy(() -> masterRepository.saveAndFlush(new IdentityDetails("m2", INSTITUTION, CREATED, "payee")))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> masterRepository.saveAndFlush(new IdentityDetails("m1", "tenant-b", CREATED, "other")))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        // the same payee with another institution is a different identity
+        masterRepository.saveAndFlush(new IdentityDetails("m3", "tenant-b", CREATED, "payee"));
+    }
+
+    @Test
+    void twoRegistrationsAtOnceGiveOneRowAndOneAlreadyRegistered() throws Exception {
+        // both threads wait here, after the "is it registered?" check and before the insert, so both pass the check
+        CyclicBarrier bothChecked = new CyclicBarrier(2);
+        BeneficiaryValidator validator = new BeneficiaryValidator() {
+
+            @Override
+            public Boolean validateFinancialAddress(String financialAddress) {
+                try {
+                    bothChecked.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
+                    throw new IllegalStateException(e);
+                }
+                return super.validateFinancialAddress(financialAddress);
+            }
+        };
+        RegisterBeneficiaryService service = new RegisterBeneficiaryService(masterRepository, errorTrackingRepository,
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
+        ReflectionTestUtils.setField(service, "beneficiaryValidator", validator);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> runs = new ArrayList<>();
+            for (String requestId : new String[] { "111111111111", "222222222222" }) {
+                runs.add(pool.submit(() -> service.registerBeneficiary(CALLBACK, request(requestId, "payee-1", "00"), INSTITUTION)));
+            }
+            for (Future<?> run : runs) {
+                assertThat(run.get(30, TimeUnit.SECONDS)).isNull();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(masterRepository.findAll()).singleElement().satisfies(identity -> {
+            assertThat(identity.getPayeeIdentity()).isEqualTo("payee-1");
+            assertThat(paymentModalityRepository.findByMasterId(identity.getMasterId())).hasSize(1);
+        });
+        // the loser's modality row was rolled back with its identity
+        assertThat(paymentModalityRepository.findAll()).hasSize(1);
+
+        ArgumentCaptor<String> callbacks = ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(sendCallbackService, org.mockito.Mockito.times(2)).sendCallback(callbacks.capture(),
+                org.mockito.ArgumentMatchers.eq(CALLBACK));
+        List<Integer> failed = new ArrayList<>();
+        for (String body : callbacks.getAllValues()) {
+            CallbackRequestDTO callback = objectMapper.readValue(body, CallbackRequestDTO.class);
+            failed.add(callback.getNumberFailedCases());
+            if (callback.getNumberFailedCases() == 1) {
+                assertThat(callback.getFailedCases()).singleElement()
+                        .satisfies(failure -> assertThat(failure.getFailureReason()).isEqualTo("Beneficiary already registered"));
+            }
+        }
+        assertThat(failed).containsExactlyInAnyOrder(0, 1);
+    }
+
+    @Test
+    void anUpdateWithoutAModalityKeepsTheStoredOne() {
+        masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+        paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m1", "old-account", "00", "bank-a"));
+        AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
+                paymentModalityRepository, sendCallbackService, objectMapper);
+        ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
+
+        service.updateModalityDetails(new BeneficiaryDTO("payee", null, "new-account", null), true, new ArrayList<>(), "333333333333",
+                "payee", INSTITUTION);
+
+        assertThat(paymentModalityRepository.findByMasterId("m1")).singleElement().satisfies(stored -> {
+            assertThat(stored.getModality()).isEqualTo("00");
+            assertThat(stored.getDestinationAccount()).isEqualTo("new-account");
+            assertThat(stored.getInstitutionCode()).isEqualTo("bank-a");
+        });
+    }
+
+    @Test
+    void anUnknownPayeeIsNotFound() {
+        masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+        FetchBeneficiariesService service = new FetchBeneficiariesService(masterRepository, paymentModalityRepository);
+
+        assertThat(service.fetchBeneficiary("nobody", INSTITUTION)).isEmpty();
+        assertThat(service.fetchBeneficiary("payee", "tenant-b")).isEmpty();
+        assertThat(service.fetchBeneficiary("payee", INSTITUTION)).isPresent();
+    }
+
+    private static RequestDTO request(String requestId, String payee, String modality) {
+        return new RequestDTO(requestId, INSTITUTION, List.of(new BeneficiaryDTO(payee, modality, "123456789012", "bank-a")));
+    }
+}

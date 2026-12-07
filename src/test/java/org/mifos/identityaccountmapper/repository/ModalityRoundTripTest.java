@@ -73,7 +73,7 @@ class ModalityRoundTripTest {
         for (String code : new String[] { "00", "01", "02", "03", "04" }) {
             assertThat(paymentModalityRepository.findByMasterId("master-" + code)).singleElement()
                     .satisfies(details -> assertThat(details.getModality()).isEqualTo(code));
-            FetchBeneficiariesResponseDTO fetched = fetchBeneficiariesService.fetchBeneficiary("payee-" + code, "tenant-a");
+            FetchBeneficiariesResponseDTO fetched = fetchBeneficiariesService.fetchBeneficiary("payee-" + code, "tenant-a").orElseThrow();
             assertThat(fetched.getPaymentModality()).isEqualTo(code);
         }
         assertThat(fetchBeneficiariesService.fetchAllBeneficiaries(0, 10, "tenant-a").getContent())

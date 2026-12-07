@@ -3,8 +3,8 @@ package org.mifos.identityaccountmapper.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -91,13 +91,15 @@ class AccountLookupCacheTest {
     }
 
     @Test
-    void unknownPayeeIsReportedToTheCallbackAndNotCached() {
+    void unknownPayeeIsNotCached() {
         assertThatThrownBy(() -> readService.lookup("payee-9", "http://cb", "request-1", "bank-a", true))
                 .hasMessage("Payee Identity does not exist.");
         register("payee-9", "bank-a", "master-9", "account-9");
 
         assertThat(readService.lookup("payee-9", "http://cb", "request-2", "bank-a", true).getPayeeIdentity()).isEqualTo("payee-9");
-        verify(sendCallbackService).sendCallback(anyString(), eq("http://cb"));
+        // the caller (AccountLookupService) sends the failed-lookup callback, with the requestId; this sent a bare
+        // string
+        verify(sendCallbackService, never()).sendCallback(anyString(), anyString());
     }
 
     private void register(String payeeIdentity, String institution, String masterId, String account) {

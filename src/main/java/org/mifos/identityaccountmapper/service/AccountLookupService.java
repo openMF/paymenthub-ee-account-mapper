@@ -6,19 +6,19 @@ import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getValueB
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.mifos.identityaccountmapper.config.LookupProperties;
+import org.mifos.identityaccountmapper.data.AccountLookupResponseDTO;
 import org.mifos.identityaccountmapper.data.BatchAccountLookupResponseDTO;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
-import org.mifos.identityaccountmapper.exception.PayeeIdentityException;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
 import org.mifos.identityaccountmapper.util.LogSafe;
+import org.mifos.identityaccountmapper.util.PaymentModalityEnum;
 import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,7 +42,6 @@ public class AccountLookupService {
     private ApplicationContext applicationContext;
 
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupService.class);
-    private final Set<String> paymentModalityCodes = new HashSet<>(Set.of("00", "01", "02"));
 
     @Autowired
     public AccountLookupService(MasterRepository masterRepository, PaymentModalityRepository paymentModalityRepository,
@@ -60,74 +59,84 @@ public class AccountLookupService {
     public void batchAccountLookup(String callbackURL, String requestId, List<BeneficiaryDTO> beneficiariesList,
             String registeringInstitutionId) {
         List<BeneficiaryDTO> accountLookupList = new ArrayList<>();
-        beneficiariesList.stream().forEach(beneficiary -> {
-            if (masterRepository.existsByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
-                    registeringInstitutionId)) {
-                IdentityDetails identityDetails = masterRepository
-                        .findByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(), registeringInstitutionId)
-                        .orElseThrow(() -> PayeeIdentityException.payeeIdentityNotFound(beneficiary.getPayeeIdentity()));
-                List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identityDetails.getMasterId());
-                if (paymentModalities.isEmpty()) {
-                    logger.warn("No payment modality registered for {}, leaving it out of the lookup",
-                            LogSafe.mask(beneficiary.getPayeeIdentity()));
-                    return;
+        try {
+            for (BeneficiaryDTO beneficiary : beneficiariesList == null ? List.<BeneficiaryDTO>of() : beneficiariesList) {
+                try {
+                    lookUpForBatch(beneficiary, callbackURL, registeringInstitutionId).ifPresent(accountLookupList::add);
+                } catch (RuntimeException e) {
+                    // one beneficiary's failure left the whole batch without a callback (@Async lost it): it's left out
+                    // of the found list, which the caller reads as "not found" (PHEE-505)
+                    logger.error("Lookup of {} in batch {} failed: {}", LogSafe.mask(beneficiary.getPayeeIdentity()), requestId,
+                            e.getClass().getName());
                 }
-                PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
-
-                if (lookupProperties.accountValidationEnabled()) {
-                    // handled as in accountlookupHelper (the single lookup): a missing validator bean, a validator
-                    // that throws, or one that answers null all mean "not validated" for this beneficiary only
-                    AccountValidationService accountValidationService;
-                    try {
-                        accountValidationService = (AccountValidationService) this.applicationContext
-                                .getBean(lookupProperties.accountValidatorConnector());
-                    } catch (NoSuchBeanDefinitionException ex) {
-                        logger.error("AccountValidationService bean not found: {}", lookupProperties.accountValidatorConnector(), ex);
-                        return;
-                    }
-                    Boolean accountValidate;
-                    try {
-                        accountValidate = accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
-                                paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModalityDetails.getModality()),
-                                beneficiary.getPayeeIdentity(), callbackURL);
-                    } catch (Exception ex) {
-                        // the exception's message can hold the AMS URL, which has the identity in its path
-                        logger.error("Error during account validation for {}: {}", LogSafe.mask(beneficiary.getPayeeIdentity()),
-                                ex.getClass().getName());
-                        return;
-                    }
-                    if (!Boolean.TRUE.equals(accountValidate)) {
-                        return;
-                    }
-                }
-                accountLookupList.add(new BeneficiaryDTO(beneficiary.getPayeeIdentity(), paymentModalityDetails.getModality(),
-                        paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode()));
-
             }
-        });
+        } catch (RuntimeException e) {
+            logger.error("Batch account lookup {} failed: {}", requestId, e.getClass().getName());
+        }
         BatchAccountLookupResponseDTO batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId,
                 accountLookupList);
         try {
             sendCallbackService.sendCallback(objectMapper.writeValueAsString(batchAccountLookupResponse), callbackURL);
         } catch (JsonProcessingException e) {
-            throw new RuntimeException(e);
+            logger.error("Could not write the batch account lookup callback for {}", requestId, e);
         }
     }
 
+    /** The beneficiary's registered modality, if it's registered (and validated, when validation is on). */
+    private Optional<BeneficiaryDTO> lookUpForBatch(BeneficiaryDTO beneficiary, String callbackURL, String registeringInstitutionId) {
+        Optional<IdentityDetails> identity = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
+                registeringInstitutionId);
+        if (identity.isEmpty()) {
+            return Optional.empty();
+        }
+        List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identity.get().getMasterId());
+        if (paymentModalities.isEmpty()) {
+            logger.warn("No payment modality registered for {}, leaving it out of the lookup",
+                    LogSafe.mask(beneficiary.getPayeeIdentity()));
+            return Optional.empty();
+        }
+        PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
+        if (lookupProperties.accountValidationEnabled()
+                && !validated(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(), callbackURL)) {
+            return Optional.empty();
+        }
+        return Optional.of(new BeneficiaryDTO(beneficiary.getPayeeIdentity(), paymentModalityDetails.getModality(),
+                paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode()));
+    }
+
+    /**
+     * Looks one payee up and calls back. Every failure now calls back too, with the lookup response the caller expects
+     * (the requestId, the payee, no modality, not validated), which it reads as "lookup failed". An unregistered payee
+     * threw inside {@code @Async}, so no callback came and the caller waited for ever (PHEE-505); an institution mismatch
+     * sent plain text; a failure while sending was lost (PHEE-505).
+     */
     @Async("asyncExecutor")
     public void accountLookup(String callbackURL, String payeeIdentity, String paymentModality, String requestId,
             String registeringInstitutionId) {
-        IdentityDetails identityDetails = masterRepository
-                .findByPayeeIdentityAndRegisteringInstitutionId(payeeIdentity, registeringInstitutionId)
-                .orElseThrow(() -> PayeeIdentityException.payeeIdentityNotFound(payeeIdentity));
-        if (!identityDetails.getRegisteringInstitutionId().matches(registeringInstitutionId)) {
-            sendCallbackService.sendCallback("Registering Institution Id is not mapped to the Payee Identity provided in the request.",
-                    callbackURL);
-            return;
+        try {
+            Optional<IdentityDetails> identityDetails = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(payeeIdentity,
+                    registeringInstitutionId);
+            if (identityDetails.isEmpty() || !registeringInstitutionId.equals(identityDetails.get().getRegisteringInstitutionId())) {
+                logger.info("Lookup {}: payee {} isn't registered with this institution", requestId, LogSafe.mask(payeeIdentity));
+                sendLookupFailed(callbackURL, payeeIdentity, requestId);
+                return;
+            }
+            Boolean accountValidate = accountlookupHelper(callbackURL, payeeIdentity, paymentModality, identityDetails.get());
+            sendAccountLookupCallback(callbackURL, accountValidate, payeeIdentity, requestId, registeringInstitutionId);
+        } catch (RuntimeException e) {
+            logger.error("Lookup {} failed: {}", requestId, e.getClass().getName());
+            sendLookupFailed(callbackURL, payeeIdentity, requestId);
         }
-        logger.info("Before helper function");
-        Boolean accountValidate = accountlookupHelper(callbackURL, payeeIdentity, paymentModality, identityDetails);
-        sendAccountLookupCallback(callbackURL, accountValidate, payeeIdentity, requestId, registeringInstitutionId);
+    }
+
+    private void sendLookupFailed(String callbackURL, String payeeIdentity, String requestId) {
+        try {
+            sendCallbackService.sendCallback(
+                    objectMapper.writeValueAsString(new AccountLookupResponseDTO(requestId, payeeIdentity, new ArrayList<>(), false)),
+                    callbackURL);
+        } catch (JsonProcessingException e) {
+            logger.error("Could not write the failed-lookup callback for {}", requestId, e);
+        }
     }
 
     public boolean accountlookupHelper(String callbackURL, String payeeIdentity, String paymentModality, IdentityDetails identityDetails) {
@@ -137,12 +146,28 @@ public class AccountLookupService {
             logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
             return false;
         }
-        PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
-
-        if (!paymentModalityCodes.contains(paymentModality)) {
-            paymentModality = getValueByKey(paymentModality);
+        // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
+        // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
+        // it's false: left for a decision.
+        String modalityCode = toCode(paymentModality);
+        if (modalityCode == null) {
+            // not a modality: "not validated", which the caller gets as a failed lookup, rather than a null to the
+            // validator
+            // the modality is the caller's query parameter: logged with only safe characters, so it can't forge log
+            // lines
+            logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality == null ? null
+                    : paymentModality.replaceAll("[^A-Za-z0-9_-]", "?").substring(0, Math.min(paymentModality.length(), 32)));
+            return false;
         }
+        return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
+    }
 
+    /**
+     * Asks the configured validator. A missing validator bean, a validator that throws, or one that answers null (the
+     * Mojaloop validator answers asynchronously) all mean "not validated".
+     */
+    private boolean validated(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
+            String callbackURL) {
         AccountValidationService accountValidationService;
         try {
             accountValidationService = (AccountValidationService) this.applicationContext
@@ -151,19 +176,14 @@ public class AccountLookupService {
             logger.error("AccountValidationService bean not found: {}", lookupProperties.accountValidatorConnector(), ex);
             return false;
         }
-
-        Boolean accountValidate;
         try {
-            accountValidate = accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
-                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL);
+            return Boolean.TRUE.equals(accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
+                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL));
         } catch (Exception ex) {
             // the exception's message can hold the AMS URL, which has the identity in its path
             logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), ex.getClass().getName());
             return false;
         }
-
-        // null (e.g. the Mojaloop validator, which answers asynchronously) is not a validation
-        return Boolean.TRUE.equals(accountValidate);
     }
 
     public void sendAccountLookupCallback(String callbackURL, Boolean accountValidate, String payeeIdentity, String requestId,
@@ -173,11 +193,26 @@ public class AccountLookupService {
                     accountLookupReadService.lookup(payeeIdentity, callbackURL, requestId, registeringInstitutionId, accountValidate)),
                     callbackURL);
         } catch (JsonProcessingException | RuntimeException e) {
-            logger.error(e.getMessage());
+            // the payee went between the check and the read (or a write failed): call back as a failed lookup
+            logger.error("Lookup {} failed while answering: {}", requestId, e.getClass().getName());
+            sendLookupFailed(callbackURL, payeeIdentity, requestId);
         }
     }
 
     public String fetchPaymentModality(String paymentModality) {
         return getKeyByValue(paymentModality);
+    }
+
+    /**
+     * The modality as its code ("00".."04"): a code is kept, a name (MSISDN, WALLET_ID...) is converted. Only 00, 01
+     * and 02 were recognised as codes, so 03 and 04 were looked up as names, and the validator got null (PHEE-505).
+     */
+    static String toCode(String paymentModality) {
+        for (PaymentModalityEnum modality : PaymentModalityEnum.values()) {
+            if (modality.getValue().equals(paymentModality)) {
+                return paymentModality;
+            }
+        }
+        return getValueByKey(paymentModality);
     }
 }

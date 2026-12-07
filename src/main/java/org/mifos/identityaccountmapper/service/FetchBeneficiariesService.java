@@ -1,10 +1,10 @@
 package org.mifos.identityaccountmapper.service;
 
 import java.util.List;
+import java.util.Optional;
 import org.mifos.identityaccountmapper.data.FetchBeneficiariesResponseDTO;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
-import org.mifos.identityaccountmapper.exception.PayeeIdentityException;
 import org.mifos.identityaccountmapper.repository.MasterRepository;
 import org.mifos.identityaccountmapper.repository.PaymentModalityRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,19 +25,21 @@ public class FetchBeneficiariesService {
         this.paymentModalityRepository = paymentModalityRepository;
     }
 
-    public FetchBeneficiariesResponseDTO fetchBeneficiary(String payeeIdentity, String registeringInstitutionId) {
-        IdentityDetails identityDetails = new IdentityDetails();
-        PaymentModalityDetails paymentModalityDetails = new PaymentModalityDetails();
-        if (masterRepository.existsByPayeeIdentityAndRegisteringInstitutionId(payeeIdentity, registeringInstitutionId)) {
-            identityDetails = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(payeeIdentity, registeringInstitutionId)
-                    .orElseThrow(() -> PayeeIdentityException.payeeIdentityNotFound(payeeIdentity));
-            // as in fetchAllBeneficiaries: an identity without a payment modality is returned with empty modality
-            // fields
-            paymentModalityDetails = paymentModalityRepository.findByMasterId(identityDetails.getMasterId()).stream().findFirst()
-                    .orElse(paymentModalityDetails);
+    /**
+     * The payee's record, or empty if the payee isn't registered with this institution. An unknown payee was answered
+     * 200 with its identity echoed back, which looked registered (PHEE-506).
+     */
+    public Optional<FetchBeneficiariesResponseDTO> fetchBeneficiary(String payeeIdentity, String registeringInstitutionId) {
+        Optional<IdentityDetails> identity = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(payeeIdentity,
+                registeringInstitutionId);
+        if (identity.isEmpty()) {
+            return Optional.empty();
         }
-        return new FetchBeneficiariesResponseDTO(registeringInstitutionId, payeeIdentity, paymentModalityDetails.getModality(),
-                paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode());
+        // as in fetchAllBeneficiaries: an identity without a payment modality is returned with empty modality fields
+        PaymentModalityDetails paymentModalityDetails = paymentModalityRepository.findByMasterId(identity.get().getMasterId()).stream()
+                .findFirst().orElseGet(PaymentModalityDetails::new);
+        return Optional.of(new FetchBeneficiariesResponseDTO(registeringInstitutionId, payeeIdentity, paymentModalityDetails.getModality(),
+                paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode()));
     }
 
     public Page<FetchBeneficiariesResponseDTO> fetchAllBeneficiaries(int page, int pageSize, String registeringInstitutionId) {

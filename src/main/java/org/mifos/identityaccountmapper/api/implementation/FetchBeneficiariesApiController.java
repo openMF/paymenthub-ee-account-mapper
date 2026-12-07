@@ -25,9 +25,8 @@ public class FetchBeneficiariesApiController implements FetchBeneficiariesApi {
         if (StringUtils.isBlank(registeringInstitutionId)) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
         }
-        FetchBeneficiariesResponseDTO fetchBeneficiariesResponseDTO = fetchBeneficiariesService.fetchBeneficiary(payeeIdentity,
-                registeringInstitutionId);
-        return ResponseEntity.status(HttpStatus.OK).body(fetchBeneficiariesResponseDTO);
+        return fetchBeneficiariesService.fetchBeneficiary(payeeIdentity, registeringInstitutionId).map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).build());
     }
 
     @Override

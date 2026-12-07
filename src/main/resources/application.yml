@@ -2,9 +2,6 @@ server:
   port: 8080
 
 spring:
-  main:
-    cloud-platform:
-      JAVA_TOOL_OPTIONS: "-Xmx4G"
 
   jpa:
     show-sql: false
@@ -21,16 +18,18 @@ spring:
     url: jdbc:mysql://operationsmysql:3306/identity_account_mapper
     # no default credentials: set SPRING_DATASOURCE_USERNAME and SPRING_DATASOURCE_PASSWORD (DatasourceCredentialsCheck)
     driver-class-name: com.mysql.cj.jdbc.Driver
-  hikari:
-    minimum-idle: 5
-    maximum-pool-size: 20
-    pool-name: MyHikariCP
-    connection-test-query: SELECT 1
-    connection-timeout: 30000
-    idle-timeout: 600000
-    max-lifetime: 1800000
-    leak-detection-threshold: 2000
-    validation-timeout: 5000
+    # under spring.datasource: Boot ignored them under spring.hikari (PHEE-506)
+    hikari:
+      minimum-idle: 5
+      maximum-pool-size: 20
+      pool-name: MyHikariCP
+      connection-test-query: SELECT 1
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      # a synchronous registration holds its connection while it sends the callback (30s read timeout)
+      leak-detection-threshold: 60000
+      validation-timeout: 5000
 
 logging:
   level:
