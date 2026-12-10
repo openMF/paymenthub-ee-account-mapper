@@ -44,8 +44,14 @@ public class GSMAAccountValidation extends AccountValidationService {
         // Fill a local copy: writing the result back into the singleton's template removed the placeholders after the
         // first call, so every later lookup queried the first identity's account.
         // encoded, so an identity with a space or slash can't break the URI or change the path
+        // The account checked is the one the payee is registered with (#148): its financial address, of the type the
+        // modality names (ACCOUNT_ID: the account number). This asked for the payee identity under that type, so for an
+        // ACCOUNT_ID payee whose identity is a phone number the AMS found no account, and every check failed. The
+        // Mojaloop validator already looks up the financial address. The identity is used only when no address is
+        // registered.
+        String identifier = financialAddress != null && !financialAddress.isBlank() ? financialAddress : payeeIdentity;
         String endpoint = accountStatusEndpoint.replace("identifierType", UriUtils.encodePathSegment(paymentModality, StandardCharsets.UTF_8))
-                .replace("identifierId", UriUtils.encodePathSegment(payeeIdentity, StandardCharsets.UTF_8));
+                .replace("identifierId", UriUtils.encodePathSegment(identifier, StandardCharsets.UTF_8));
 
         ResponseEntity<String> response;
         try {
@@ -55,7 +61,7 @@ public class GSMAAccountValidation extends AccountValidationService {
             // RestClient's own message holds the URL, which has the payee identity in its path, so neither it nor the
             // exception (as the cause) is kept. The root cause is what an operator needs to tell a refused connection,
             // an unknown host and a failed TLS handshake apart, so its type and message go in, scrubbed.
-            throw new IllegalStateException("AMS account-status call failed: " + describeFailure(e, endpoint, payeeIdentity));
+            throw new IllegalStateException("AMS account-status call failed: " + describeFailure(e, endpoint, identifier, payeeIdentity));
         }
 
         if (response.getStatusCode().value() != 200) {
@@ -79,7 +85,7 @@ public class GSMAAccountValidation extends AccountValidationService {
      * building failed: ..."}. The outer exception's message is left out (RestClient puts the request URL in it); the root
      * cause's message is kept with the request path and the identity replaced, in case they appear in it.
      */
-    static String describeFailure(Throwable e, String requestPath, String payeeIdentity) {
+    static String describeFailure(Throwable e, String requestPath, String... identities) {
         Throwable root = e;
         for (int depth = 0; root.getCause() != null && root.getCause() != root && depth < 10; depth++) {
             root = root.getCause();
@@ -94,9 +100,11 @@ public class GSMAAccountValidation extends AccountValidationService {
             return detail;
         }
         message = message.replace(requestPath, "<account-status path>");
-        if (payeeIdentity != null && !payeeIdentity.isEmpty()) {
-            message = message.replace(payeeIdentity, "<payee identity>")
-                    .replace(UriUtils.encodePathSegment(payeeIdentity, StandardCharsets.UTF_8), "<payee identity>");
+        for (String identity : identities) {
+            if (identity != null && !identity.isEmpty()) {
+                message = message.replace(identity, "<payee identity>")
+                        .replace(UriUtils.encodePathSegment(identity, StandardCharsets.UTF_8), "<payee identity>");
+            }
         }
         if (message.length() > MAX_DETAIL) {
             message = message.substring(0, MAX_DETAIL) + "...";

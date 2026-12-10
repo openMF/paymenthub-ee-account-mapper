@@ -75,7 +75,7 @@ class PropertiesBindingTest {
     void bindsEveryRecordFromTheShippedApplicationYml() {
         runner.run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(context.getBean(LookupProperties.class).accountValidationEnabled()).isFalse();
+            assertThat(context.getBean(LookupProperties.class).accountValidationEnabled()).isTrue();
             assertThat(context.getBean(ZeebeProperties.class).client().maxExecutionThreads()).isEqualTo(50);
             assertThat(context.getBean(AccountLookupCacheProperties.class).timeToLive()).isEqualTo(3);
             assertThat(context.getBean(AsyncProperties.class).queueCapacity()).isEqualTo(50);

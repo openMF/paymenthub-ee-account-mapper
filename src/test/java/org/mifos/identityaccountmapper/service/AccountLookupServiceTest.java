@@ -28,8 +28,8 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
- * PHEE-505: every lookup calls back, with the requestId, also when it fails. PHEE-506: the single lookup honours
- * account_validation_enabled, as the batch lookup did.
+ * PHEE-505: every lookup calls back, with the requestId, also when it fails. #148: one account_validation_enabled
+ * setting governs the single lookup and the batch lookup.
  */
 class AccountLookupServiceTest {
 
@@ -93,20 +93,27 @@ class AccountLookupServiceTest {
         assertThat(callback().get("requestId").asText()).isEqualTo("req-2");
     }
 
-    /**
-     * The single lookup asks the validator even with account_validation_enabled off: honouring the flag would turn the
-     * AMS check off in a default deployment.
-     */
+    /** #148: one setting for both lookups. With validation on, the single lookup asks the validator. */
     @Test
-    void theSingleLookupStillAsksTheValidatorWithValidationOff() {
+    void withValidationOnTheSingleLookupAsksTheValidator() {
         registered("payee", "m1");
         AccountValidationService validator = mock(AccountValidationService.class);
         when(applicationContext.getBean("validator")).thenReturn(validator);
-        when(validator.validateAccount(any(), any(), any(), any(), any())).thenReturn(true);
+        when(validator.validateAccount(any(), any(), any(), any(), any())).thenReturn(false);
+
+        assertThat(service(true).accountlookupHelper(CALLBACK, "payee", "00", new IdentityDetails("m1", INSTITUTION, CREATED, "payee")))
+                .isFalse();
+        verify(validator).validateAccount(any(), any(), any(), any(), any());
+    }
+
+    /** #148: with validation off, a registered payee is found without the check, as in the batch lookup. */
+    @Test
+    void withValidationOffTheSingleLookupFindsARegisteredPayeeWithoutTheValidator() {
+        registered("payee", "m1");
 
         assertThat(service(false).accountlookupHelper(CALLBACK, "payee", "00", new IdentityDetails("m1", INSTITUTION, CREATED, "payee")))
                 .isTrue();
-        verify(validator).validateAccount(any(), any(), any(), any(), any());
+        verify(applicationContext, never()).getBean(anyString());
     }
 
     @Test

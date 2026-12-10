@@ -107,8 +107,8 @@ public class AccountLookupService {
     /**
      * Looks one payee up and calls back. Every failure now calls back too, with the lookup response the caller expects
      * (the requestId, the payee, no modality, not validated), which it reads as "lookup failed". An unregistered payee
-     * threw inside {@code @Async}, so no callback came and the caller waited for ever (PHEE-505); an institution mismatch
-     * sent plain text; a failure while sending was lost (PHEE-505).
+     * threw inside {@code @Async}, so no callback came and the caller waited for ever (PHEE-505); an institution
+     * mismatch sent plain text; a failure while sending was lost (PHEE-505).
      */
     @Async("asyncExecutor")
     public void accountLookup(String callbackURL, String payeeIdentity, String paymentModality, String requestId,
@@ -146,9 +146,6 @@ public class AccountLookupService {
             logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
             return false;
         }
-        // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
-        // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
-        // it's false: left for a decision.
         String modalityCode = toCode(paymentModality);
         if (modalityCode == null) {
             // not a modality: "not validated", which the caller gets as a failed lookup, rather than a null to the
@@ -158,6 +155,12 @@ public class AccountLookupService {
             logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality == null ? null
                     : paymentModality.replaceAll("[^A-Za-z0-9_-]", "?").substring(0, Math.min(paymentModality.length(), 32)));
             return false;
+        }
+        // One setting for both lookups (#148, decided 2026-12-04): the single lookup asked the validator whatever
+        // account_validation_enabled said, which applied to the batch lookup only. It ships true, so the AMS account
+        // check stays on by default; off, a registered payee counts as found, as in the batch lookup.
+        if (!lookupProperties.accountValidationEnabled()) {
+            return true;
         }
         return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
     }

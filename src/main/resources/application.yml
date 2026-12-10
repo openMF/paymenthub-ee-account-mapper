@@ -52,7 +52,9 @@ mojaloop-connector:
     get-parties: "/parties/"
     callback-register: "/participants/fsp/endpoints"
 
-account_validation_enabled : false
+# Both lookups (single and batch) check each payee's registered account with the validator below (#148).
+# Off, a registered payee counts as found without the check.
+account_validation_enabled : true
 account_validator_connector: "gsma"
 callback_enabled: false
 zeebe:
