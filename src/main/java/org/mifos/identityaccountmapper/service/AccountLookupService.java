@@ -59,10 +59,11 @@ public class AccountLookupService {
     public void batchAccountLookup(String callbackURL, String requestId, List<BeneficiaryDTO> beneficiariesList,
             String registeringInstitutionId) {
         List<BeneficiaryDTO> accountLookupList = new ArrayList<>();
+        BatchValidation batchValidation = new BatchValidation();
         try {
             for (BeneficiaryDTO beneficiary : beneficiariesList == null ? List.<BeneficiaryDTO>of() : beneficiariesList) {
                 try {
-                    lookUpForBatch(beneficiary, callbackURL, registeringInstitutionId).ifPresent(accountLookupList::add);
+                    lookUpForBatch(beneficiary, callbackURL, registeringInstitutionId, batchValidation).ifPresent(accountLookupList::add);
                 } catch (RuntimeException e) {
                     // one beneficiary's failure left the whole batch without a callback (@Async lost it): it's left out
                     // of the found list, which the caller reads as "not found" (PHEE-505)
@@ -72,6 +73,10 @@ public class AccountLookupService {
             }
         } catch (RuntimeException e) {
             logger.error("Batch account lookup {} failed: {}", requestId, e.getClass().getName());
+        }
+        if (batchValidation.skipped > 0) {
+            logger.error("Batch account lookup {}: the account check couldn't reach the AMS; {} more registered payees were left out "
+                    + "without asking it (they are reported as not found)", requestId, batchValidation.skipped);
         }
         BatchAccountLookupResponseDTO batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId,
                 accountLookupList);
@@ -83,7 +88,8 @@ public class AccountLookupService {
     }
 
     /** The beneficiary's registered modality, if it's registered (and validated, when validation is on). */
-    private Optional<BeneficiaryDTO> lookUpForBatch(BeneficiaryDTO beneficiary, String callbackURL, String registeringInstitutionId) {
+    private Optional<BeneficiaryDTO> lookUpForBatch(BeneficiaryDTO beneficiary, String callbackURL, String registeringInstitutionId,
+            BatchValidation batchValidation) {
         Optional<IdentityDetails> identity = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
                 registeringInstitutionId);
         if (identity.isEmpty()) {
@@ -96,9 +102,19 @@ public class AccountLookupService {
             return Optional.empty();
         }
         PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
-        if (lookupProperties.accountValidationEnabled()
-                && !validated(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(), callbackURL)) {
-            return Optional.empty();
+        if (lookupProperties.accountValidationEnabled()) {
+            if (batchValidation.amsUnavailable) {
+                batchValidation.skipped++;
+                return Optional.empty();
+            }
+            Validation validation = validation(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(),
+                    callbackURL);
+            if (validation == Validation.UNAVAILABLE) {
+                batchValidation.amsUnavailable = true;
+            }
+            if (validation != Validation.VALID) {
+                return Optional.empty();
+            }
         }
         return Optional.of(new BeneficiaryDTO(beneficiary.getPayeeIdentity(), paymentModalityDetails.getModality(),
                 paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode()));
@@ -171,21 +187,47 @@ public class AccountLookupService {
      */
     private boolean validated(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
             String callbackURL) {
+        return validation(paymentModalityDetails, paymentModality, payeeIdentity, callbackURL) == Validation.VALID;
+    }
+
+    /**
+     * The validator's answer: valid, not valid, or not known because asking failed (the AMS down, a timeout, no
+     * validator).
+     */
+    enum Validation {
+        VALID, INVALID, UNAVAILABLE
+    }
+
+    /**
+     * One batch's account checks. After the first check that can't reach the AMS, the rest of the batch isn't checked:
+     * a hung AMS cost each payee the full read timeout, one after another, holding one of the few async threads for as
+     * long (PHEE-505 review). Those payees are left out, as before.
+     */
+    static final class BatchValidation {
+
+        boolean amsUnavailable;
+        int skipped;
+    }
+
+    private Validation validation(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
+            String callbackURL) {
         AccountValidationService accountValidationService;
         try {
             accountValidationService = (AccountValidationService) this.applicationContext
                     .getBean(lookupProperties.accountValidatorConnector());
         } catch (NoSuchBeanDefinitionException ex) {
             logger.error("AccountValidationService bean not found: {}", lookupProperties.accountValidatorConnector(), ex);
-            return false;
+            return Validation.UNAVAILABLE;
         }
         try {
             return Boolean.TRUE.equals(accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
-                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL));
+                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL))
+                            ? Validation.VALID
+                            : Validation.INVALID;
         } catch (Exception ex) {
             // the message says why (connection refused, TLS handshake ...); describe masks the identity in it
             logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), LogSafe.describe(ex, payeeIdentity));
-            return false;
+            return Validation.UNAVAILABLE;
         }
     }
 

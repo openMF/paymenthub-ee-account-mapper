@@ -182,11 +182,12 @@ class RegistrationIntegrityTest {
     }
 
     /**
-     * #24: an update whose save fails leaves the stored modality as it was, and the failure is still recorded in
-     * error_tracking (it's written after the rollback) and listed for the callback, without the database's message.
+     * #24: an update whose save fails leaves the stored modality as it was; the failure is recorded in error_tracking
+     * and listed for the callback with a generic reason, not the database's message (which holds SQL and the payee's
+     * values).
      */
     @Test
-    void aFailedUpdateIsRolledBackAndItsErrorRowIsKept() {
+    void aFailedUpdateKeepsTheStoredModalityAndRecordsAGenericReason() {
         masterRepository.saveAndFlush(new IdentityDetails("m2", INSTITUTION, CREATED, "payee-2"));
         paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m2", "old-account", "00", "bank-a"));
         AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,

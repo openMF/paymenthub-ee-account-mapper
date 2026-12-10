@@ -142,6 +142,34 @@ class AccountLookupServiceTest {
                 .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("good"));
     }
 
+    /**
+     * PHEE-505 review: once the AMS can't be reached, the rest of the batch isn't checked (a hung AMS cost every payee
+     * the full timeout); a payee the AMS rejects doesn't stop the checks.
+     */
+    @Test
+    void afterTheAmsCannotBeReachedTheRestOfTheBatchIsNotChecked() throws Exception {
+        registered("inactive", "m-1");
+        registered("valid", "m-2");
+        registered("first-down", "m-3");
+        registered("skipped", "m-4");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(eq("acc-inactive"), any(), any(), any(), any())).thenReturn(false);
+        when(validator.validateAccount(eq("acc-valid"), any(), any(), any(), any())).thenReturn(true);
+        when(validator.validateAccount(eq("acc-first-down"), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("AMS account-status call failed"));
+
+        service(true)
+                .batchAccountLookup(CALLBACK, "batch-2",
+                        List.of(new BeneficiaryDTO("inactive", null, null, null), new BeneficiaryDTO("valid", null, null, null),
+                                new BeneficiaryDTO("first-down", null, null, null), new BeneficiaryDTO("skipped", null, null, null)),
+                        INSTITUTION);
+
+        assertThat(callback().get("beneficiaryDTOList")).singleElement()
+                .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("valid"));
+        verify(validator, never()).validateAccount(eq("acc-skipped"), any(), any(), any(), any());
+    }
+
     /** PHEE-505: modalities 03 and 04 reached the validator as null. */
     @Test
     void everyModalityCodeReachesTheValidatorAsItsName() {

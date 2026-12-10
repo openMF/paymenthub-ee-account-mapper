@@ -157,7 +157,8 @@ public class AddUpdatePaymentModalityService {
     /**
      * Sets the payee's modality if none is set: the read, the check and the save are one transaction (#24: the
      * {@code @Transactional} here was self-invoked, so it had no effect). A failure, or a modality already set, is
-     * recorded after the transaction, so its error row is kept.
+     * recorded after the transaction, so its error row is kept. The row isn't locked, so two adds for the same payee at
+     * the same moment can both pass the check, and the later one wins.
      */
     public void addModalityDetails(BeneficiaryDTO beneficiary, Boolean beneficiaryExists, List<ErrorTracking> errorTrackingList,
             String requestID, String payeeIdentity, String registeringInstitutionId) {
