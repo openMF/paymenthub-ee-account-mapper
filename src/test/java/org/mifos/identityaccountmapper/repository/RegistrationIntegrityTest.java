@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.RequestDTO;
+import org.mifos.identityaccountmapper.domain.ErrorTracking;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.service.AddUpdatePaymentModalityService;
@@ -48,8 +49,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * PHEE-506: the V4 UNIQUE indexes, and what the services do with them, against MySQL. Each test commits (no
- * test transaction), so two threads see each other's rows.
+ * PHEE-506: the V4 UNIQUE indexes, and what the services do with them, against MySQL. Each test commits (no test
+ * transaction), so two threads see each other's rows.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -167,7 +168,7 @@ class RegistrationIntegrityTest {
         masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
         paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m1", "old-account", "00", "bank-a"));
         AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
-                paymentModalityRepository, sendCallbackService, objectMapper);
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
         ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
 
         service.updateModalityDetails(new BeneficiaryDTO("payee", null, "new-account", null), true, new ArrayList<>(), "333333333333",
@@ -178,6 +179,32 @@ class RegistrationIntegrityTest {
             assertThat(stored.getDestinationAccount()).isEqualTo("new-account");
             assertThat(stored.getInstitutionCode()).isEqualTo("bank-a");
         });
+    }
+
+    /**
+     * #24: an update whose save fails leaves the stored modality as it was, and the failure is still recorded in
+     * error_tracking (it's written after the rollback) and listed for the callback, without the database's message.
+     */
+    @Test
+    void aFailedUpdateIsRolledBackAndItsErrorRowIsKept() {
+        masterRepository.saveAndFlush(new IdentityDetails("m2", INSTITUTION, CREATED, "payee-2"));
+        paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m2", "old-account", "00", "bank-a"));
+        AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
+        ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
+        List<ErrorTracking> failures = new ArrayList<>();
+
+        // longer than the destination_account column: the save fails in the database
+        service.updateModalityDetails(new BeneficiaryDTO("payee-2", "01", "x".repeat(300), null), true, failures, "444444444444", "payee-2",
+                INSTITUTION);
+
+        assertThat(paymentModalityRepository.findByMasterId("m2")).singleElement().satisfies(stored -> {
+            assertThat(stored.getModality()).isEqualTo("00");
+            assertThat(stored.getDestinationAccount()).isEqualTo("old-account");
+        });
+        assertThat(failures).singleElement()
+                .satisfies(failure -> assertThat(failure.getErrorDescription()).isEqualTo("Could not update the payment modality"));
+        assertThat(errorTrackingRepository.findAll()).anySatisfy(row -> assertThat(row.getRequestId()).isEqualTo("444444444444"));
     }
 
     @Test
