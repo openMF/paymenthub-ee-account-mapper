@@ -32,6 +32,10 @@ public class PaymentModalityDetails {
         this.institutionCode = institutionCode;
     }
 
+    public Long getId() {
+        return id;
+    }
+
     public String getMasterId() {
         return masterId;
     }

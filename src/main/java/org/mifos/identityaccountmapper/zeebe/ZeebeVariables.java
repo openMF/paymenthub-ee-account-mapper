@@ -12,5 +12,8 @@ public final class ZeebeVariables {
     public static final String BATCH_ACCOUNT_LOOKUP = "batchAccountLookup";
     public static final String BATCH_ACCOUNT_LOOKUP_RESPONSE = "batch-account-lookup-response";
     public static final String PARTY_LOOKUP_FAILED = "partyLookupFailed";
+    /** Why a lookup failed, when it wasn't the payee: e.g. ACCOUNT_VALIDATION_UNAVAILABLE (PHEE-505). */
+    public static final String ERROR_CODE = "errorCode";
+    public static final String ERROR_DESCRIPTION = "errorDescription";
 
 }

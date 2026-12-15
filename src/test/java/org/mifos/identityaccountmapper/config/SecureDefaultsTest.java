@@ -25,6 +25,18 @@ class SecureDefaultsTest {
                 .run(context -> assertThat(context.getBean(HttpClientProperties.class).trustAll()).isTrue());
     }
 
+    /** PHEE-505: the validator's AMS calls default to 2 s and 10 s; the callbacks keep 30 s and 30 s. */
+    @Test
+    void theValidatorHasShorterTimeoutsThanTheCallbacks() {
+        new ApplicationContextRunner().withUserConfiguration(HttpClientOnly.class).run(context -> {
+            HttpClientProperties properties = context.getBean(HttpClientProperties.class);
+            assertThat(properties.validatorConnectTimeout()).isEqualTo(java.time.Duration.ofSeconds(2));
+            assertThat(properties.validatorReadTimeout()).isEqualTo(java.time.Duration.ofSeconds(10));
+            assertThat(properties.connectTimeout()).isEqualTo(java.time.Duration.ofSeconds(30));
+            assertThat(properties.readTimeout()).isEqualTo(java.time.Duration.ofSeconds(30));
+        });
+    }
+
     @Test
     void startupFailsWithoutDatabaseCredentialsAndNamesThem() {
         new ApplicationContextRunner().withUserConfiguration(DatasourceCredentialsCheck.class)

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.RequestDTO;
+import org.mifos.identityaccountmapper.domain.ErrorTracking;
 import org.mifos.identityaccountmapper.domain.IdentityDetails;
 import org.mifos.identityaccountmapper.domain.PaymentModalityDetails;
 import org.mifos.identityaccountmapper.service.AddUpdatePaymentModalityService;
@@ -30,6 +31,7 @@ import org.mifos.identityaccountmapper.service.FetchBeneficiariesService;
 import org.mifos.identityaccountmapper.service.PayeeModalityCache;
 import org.mifos.identityaccountmapper.service.RegisterBeneficiaryService;
 import org.mifos.identityaccountmapper.service.SendCallbackService;
+import org.mockito.AdditionalAnswers;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -48,8 +50,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * PHEE-506: the V4 UNIQUE indexes, and what the services do with them, against MySQL. Each test commits (no
- * test transaction), so two threads see each other's rows.
+ * PHEE-506: the V4 UNIQUE indexes, and what the services do with them, against MySQL. Each test commits (no test
+ * transaction), so two threads see each other's rows.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -167,7 +169,7 @@ class RegistrationIntegrityTest {
         masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
         paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m1", "old-account", "00", "bank-a"));
         AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
-                paymentModalityRepository, sendCallbackService, objectMapper);
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
         ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
 
         service.updateModalityDetails(new BeneficiaryDTO("payee", null, "new-account", null), true, new ArrayList<>(), "333333333333",
@@ -180,6 +182,33 @@ class RegistrationIntegrityTest {
         });
     }
 
+    /**
+     * #24: an update whose save fails leaves the stored modality as it was; the failure is recorded in error_tracking
+     * and listed for the callback with a generic reason, not the database's message (which holds SQL and the payee's
+     * values).
+     */
+    @Test
+    void aFailedUpdateKeepsTheStoredModalityAndRecordsAGenericReason() {
+        masterRepository.saveAndFlush(new IdentityDetails("m2", INSTITUTION, CREATED, "payee-2"));
+        paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m2", "old-account", "00", "bank-a"));
+        AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
+        ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
+        List<ErrorTracking> failures = new ArrayList<>();
+
+        // longer than the destination_account column: the save fails in the database
+        service.updateModalityDetails(new BeneficiaryDTO("payee-2", "01", "x".repeat(300), null), true, failures, "444444444444", "payee-2",
+                INSTITUTION);
+
+        assertThat(paymentModalityRepository.findByMasterId("m2")).singleElement().satisfies(stored -> {
+            assertThat(stored.getModality()).isEqualTo("00");
+            assertThat(stored.getDestinationAccount()).isEqualTo("old-account");
+        });
+        assertThat(failures).singleElement()
+                .satisfies(failure -> assertThat(failure.getErrorDescription()).isEqualTo("Could not update the payment modality"));
+        assertThat(errorTrackingRepository.findAll()).anySatisfy(row -> assertThat(row.getRequestId()).isEqualTo("444444444444"));
+    }
+
     @Test
     void anUnknownPayeeIsNotFound() {
         masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
@@ -188,6 +217,74 @@ class RegistrationIntegrityTest {
         assertThat(service.fetchBeneficiary("nobody", INSTITUTION)).isEmpty();
         assertThat(service.fetchBeneficiary("payee", "tenant-b")).isEmpty();
         assertThat(service.fetchBeneficiary("payee", INSTITUTION)).isPresent();
+    }
+
+    /**
+     * PHEE-505: two adds for the same payee at the same moment, with different accounts. Both read the row with no
+     * modality set; only one may set it. The other was told it succeeded too, and the later save silently won.
+     */
+    @Test
+    void twoAddsAtOnceGiveOneModalityAndOneAlreadyRegistered() throws Exception {
+        masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+        paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m1", null, null, null));
+        // both threads wait here, after reading the row (no modality yet) and before writing it
+        CyclicBarrier bothRead = new CyclicBarrier(2);
+        PaymentModalityRepository real = paymentModalityRepository;
+        PaymentModalityRepository waitingAfterRead = mock(PaymentModalityRepository.class, AdditionalAnswers.delegatesTo(real));
+        when(waitingAfterRead.findByMasterId(anyString())).thenAnswer(read -> {
+            List<PaymentModalityDetails> rows = real.findByMasterId(read.getArgument(0));
+            bothRead.await(10, TimeUnit.SECONDS);
+            return rows;
+        });
+        AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
+                waitingAfterRead, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
+        ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
+
+        List<List<ErrorTracking>> errors = List.of(new ArrayList<>(), new ArrayList<>());
+        String[] accounts = { "account-a", "account-b" };
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> runs = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                int run = i;
+                runs.add(pool.submit(() -> service.addModalityDetails(new BeneficiaryDTO("payee", "00", accounts[run], "bank-a"), true,
+                        errors.get(run), "44444444444" + run, "payee", INSTITUTION)));
+            }
+            for (Future<?> run : runs) {
+                assertThat(run.get(30, TimeUnit.SECONDS)).isNull();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        int winner = errors.get(0).isEmpty() ? 0 : 1;
+        assertThat(errors.get(winner)).isEmpty();
+        assertThat(errors.get(1 - winner)).singleElement().satisfies(
+                failure -> assertThat(failure.getErrorDescription()).isEqualTo("Beneficiary already registered with other Modality"));
+        assertThat(paymentModalityRepository.findByMasterId("m1")).singleElement().satisfies(stored -> {
+            assertThat(stored.getModality()).isEqualTo("00");
+            assertThat(stored.getDestinationAccount()).isEqualTo(accounts[winner]);
+        });
+    }
+
+    /** An add sets the modality, and keeps the stored account and institution code where the request gives none. */
+    @Test
+    void anAddWithoutAnAccountKeepsTheStoredOne() {
+        masterRepository.saveAndFlush(new IdentityDetails("m1", INSTITUTION, CREATED, "payee"));
+        paymentModalityRepository.saveAndFlush(new PaymentModalityDetails("m1", "stored-account", null, "bank-a"));
+        AddUpdatePaymentModalityService service = new AddUpdatePaymentModalityService(masterRepository, errorTrackingRepository,
+                paymentModalityRepository, sendCallbackService, objectMapper, new TransactionTemplate(transactionManager));
+        ReflectionTestUtils.setField(service, "payeeModalityCache", mock(PayeeModalityCache.class));
+        List<ErrorTracking> errors = new ArrayList<>();
+
+        service.addModalityDetails(new BeneficiaryDTO("payee", "01", null, null), true, errors, "555555555555", "payee", INSTITUTION);
+
+        assertThat(errors).isEmpty();
+        assertThat(paymentModalityRepository.findByMasterId("m1")).singleElement().satisfies(stored -> {
+            assertThat(stored.getModality()).isEqualTo("01");
+            assertThat(stored.getDestinationAccount()).isEqualTo("stored-account");
+            assertThat(stored.getInstitutionCode()).isEqualTo("bank-a");
+        });
     }
 
     private static RequestDTO request(String requestId, String payee, String modality) {

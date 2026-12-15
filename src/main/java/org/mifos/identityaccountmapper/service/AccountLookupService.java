@@ -1,5 +1,6 @@
 package org.mifos.identityaccountmapper.service;
 
+import static org.mifos.identityaccountmapper.data.LookupErrors.ACCOUNT_VALIDATION_UNAVAILABLE;
 import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getKeyByValue;
 import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getValueByKey;
 
@@ -43,6 +44,9 @@ public class AccountLookupService {
 
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupService.class);
 
+    private static final String UNAVAILABLE_DESCRIPTION = "The account check could not reach the account management system;"
+            + " nothing is known about the payees' accounts";
+
     @Autowired
     public AccountLookupService(MasterRepository masterRepository, PaymentModalityRepository paymentModalityRepository,
             SendCallbackService sendCallbackService, ObjectMapper objectMapper, AccountLookupReadService accountLookupReadService,
@@ -59,10 +63,11 @@ public class AccountLookupService {
     public void batchAccountLookup(String callbackURL, String requestId, List<BeneficiaryDTO> beneficiariesList,
             String registeringInstitutionId) {
         List<BeneficiaryDTO> accountLookupList = new ArrayList<>();
+        BatchValidation batchValidation = new BatchValidation();
         try {
             for (BeneficiaryDTO beneficiary : beneficiariesList == null ? List.<BeneficiaryDTO>of() : beneficiariesList) {
                 try {
-                    lookUpForBatch(beneficiary, callbackURL, registeringInstitutionId).ifPresent(accountLookupList::add);
+                    lookUpForBatch(beneficiary, callbackURL, registeringInstitutionId, batchValidation).ifPresent(accountLookupList::add);
                 } catch (RuntimeException e) {
                     // one beneficiary's failure left the whole batch without a callback (@Async lost it): it's left out
                     // of the found list, which the caller reads as "not found" (PHEE-505)
@@ -73,8 +78,18 @@ public class AccountLookupService {
         } catch (RuntimeException e) {
             logger.error("Batch account lookup {} failed: {}", requestId, e.getClass().getName());
         }
-        BatchAccountLookupResponseDTO batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId,
-                accountLookupList);
+        BatchAccountLookupResponseDTO batchAccountLookupResponse;
+        if (batchValidation.amsUnavailable) {
+            // a partial list read as "the rest have no account": bulk-processor reported every unchecked payee to the
+            // source as not found and paid the rest. The whole lookup fails instead, so the caller can try again
+            // (PHEE-505).
+            logger.error("Batch account lookup {}: the account check couldn't reach the AMS; the lookup fails as {} ({} payees not "
+                    + "checked)", requestId, ACCOUNT_VALIDATION_UNAVAILABLE, batchValidation.skipped + 1);
+            batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId, List.of(),
+                    ACCOUNT_VALIDATION_UNAVAILABLE, UNAVAILABLE_DESCRIPTION);
+        } else {
+            batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId, accountLookupList);
+        }
         try {
             sendCallbackService.sendCallback(objectMapper.writeValueAsString(batchAccountLookupResponse), callbackURL);
         } catch (JsonProcessingException e) {
@@ -83,7 +98,8 @@ public class AccountLookupService {
     }
 
     /** The beneficiary's registered modality, if it's registered (and validated, when validation is on). */
-    private Optional<BeneficiaryDTO> lookUpForBatch(BeneficiaryDTO beneficiary, String callbackURL, String registeringInstitutionId) {
+    private Optional<BeneficiaryDTO> lookUpForBatch(BeneficiaryDTO beneficiary, String callbackURL, String registeringInstitutionId,
+            BatchValidation batchValidation) {
         Optional<IdentityDetails> identity = masterRepository.findByPayeeIdentityAndRegisteringInstitutionId(beneficiary.getPayeeIdentity(),
                 registeringInstitutionId);
         if (identity.isEmpty()) {
@@ -96,9 +112,19 @@ public class AccountLookupService {
             return Optional.empty();
         }
         PaymentModalityDetails paymentModalityDetails = paymentModalities.get(0);
-        if (lookupProperties.accountValidationEnabled()
-                && !validated(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(), callbackURL)) {
-            return Optional.empty();
+        if (lookupProperties.accountValidationEnabled()) {
+            if (batchValidation.amsUnavailable) {
+                batchValidation.skipped++;
+                return Optional.empty();
+            }
+            Validation validation = validation(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(),
+                    callbackURL);
+            if (validation == Validation.UNAVAILABLE) {
+                batchValidation.amsUnavailable = true;
+            }
+            if (validation != Validation.VALID) {
+                return Optional.empty();
+            }
         }
         return Optional.of(new BeneficiaryDTO(beneficiary.getPayeeIdentity(), paymentModalityDetails.getModality(),
                 paymentModalityDetails.getDestinationAccount(), paymentModalityDetails.getInstitutionCode()));
@@ -107,8 +133,8 @@ public class AccountLookupService {
     /**
      * Looks one payee up and calls back. Every failure now calls back too, with the lookup response the caller expects
      * (the requestId, the payee, no modality, not validated), which it reads as "lookup failed". An unregistered payee
-     * threw inside {@code @Async}, so no callback came and the caller waited for ever (PHEE-505); an institution mismatch
-     * sent plain text; a failure while sending was lost (PHEE-505).
+     * threw inside {@code @Async}, so no callback came and the caller waited for ever (PHEE-505); an institution
+     * mismatch sent plain text; a failure while sending was lost (PHEE-505).
      */
     @Async("asyncExecutor")
     public void accountLookup(String callbackURL, String payeeIdentity, String paymentModality, String requestId,
@@ -121,8 +147,15 @@ public class AccountLookupService {
                 sendLookupFailed(callbackURL, payeeIdentity, requestId);
                 return;
             }
-            Boolean accountValidate = accountlookupHelper(callbackURL, payeeIdentity, paymentModality, identityDetails.get());
-            sendAccountLookupCallback(callbackURL, accountValidate, payeeIdentity, requestId, registeringInstitutionId);
+            Validation validation = lookupValidation(callbackURL, payeeIdentity, paymentModality, identityDetails.get());
+            if (validation == Validation.UNAVAILABLE) {
+                // "not validated" read as "this payee has no account"; it's "the AMS couldn't be asked" (PHEE-505)
+                logger.warn("Lookup {}: the account check couldn't reach the AMS; calling back {}", requestId,
+                        ACCOUNT_VALIDATION_UNAVAILABLE);
+                sendLookupUnavailable(callbackURL, payeeIdentity, requestId);
+                return;
+            }
+            sendAccountLookupCallback(callbackURL, validation == Validation.VALID, payeeIdentity, requestId, registeringInstitutionId);
         } catch (RuntimeException e) {
             logger.error("Lookup {} failed: {}", requestId, e.getClass().getName());
             sendLookupFailed(callbackURL, payeeIdentity, requestId);
@@ -139,16 +172,31 @@ public class AccountLookupService {
         }
     }
 
+    private void sendLookupUnavailable(String callbackURL, String payeeIdentity, String requestId) {
+        try {
+            sendCallbackService.sendCallback(objectMapper.writeValueAsString(new AccountLookupResponseDTO(requestId, payeeIdentity,
+                    new ArrayList<>(), false, ACCOUNT_VALIDATION_UNAVAILABLE, UNAVAILABLE_DESCRIPTION)), callbackURL);
+        } catch (JsonProcessingException e) {
+            logger.error("Could not write the lookup-unavailable callback for {}", requestId, e);
+        }
+    }
+
+    /** Whether the payee's registered account passes the account check (true when the check is off). */
     public boolean accountlookupHelper(String callbackURL, String payeeIdentity, String paymentModality, IdentityDetails identityDetails) {
+        return lookupValidation(callbackURL, payeeIdentity, paymentModality, identityDetails) == Validation.VALID;
+    }
+
+    /**
+     * The account check's answer for the payee's registered account: valid (or the check is off), invalid (no modality,
+     * an unknown modality, or the AMS says no), or unavailable (the AMS couldn't be asked).
+     */
+    Validation lookupValidation(String callbackURL, String payeeIdentity, String paymentModality, IdentityDetails identityDetails) {
 
         List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identityDetails.getMasterId());
         if (paymentModalities.isEmpty()) {
             logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
-            return false;
+            return Validation.INVALID;
         }
-        // The single lookup always asks the validator, whatever account_validation_enabled says (it applies to the
-        // batch lookup only). Honouring it here would turn the AMS account check off in a default deployment, where
-        // it's false: left for a decision.
         String modalityCode = toCode(paymentModality);
         if (modalityCode == null) {
             // not a modality: "not validated", which the caller gets as a failed lookup, rather than a null to the
@@ -157,16 +205,37 @@ public class AccountLookupService {
             // lines
             logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality == null ? null
                     : paymentModality.replaceAll("[^A-Za-z0-9_-]", "?").substring(0, Math.min(paymentModality.length(), 32)));
-            return false;
+            return Validation.INVALID;
         }
-        return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
+        // One setting for both lookups (#148, decided 2026-12-04): the single lookup asked the validator whatever
+        // account_validation_enabled said, which applied to the batch lookup only. It ships true, so the AMS account
+        // check stays on by default; off, a registered payee counts as found, as in the batch lookup.
+        if (!lookupProperties.accountValidationEnabled()) {
+            return Validation.VALID;
+        }
+        return validation(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
     }
 
     /**
-     * Asks the configured validator. A missing validator bean, a validator that throws, or one that answers null (the
-     * Mojaloop validator answers asynchronously) all mean "not validated".
+     * The validator's answer: valid, not valid, or not known because asking failed (the AMS down, a timeout, no
+     * validator). A validator that answers null (the Mojaloop validator answers asynchronously) counts as not valid.
      */
-    private boolean validated(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
+    enum Validation {
+        VALID, INVALID, UNAVAILABLE
+    }
+
+    /**
+     * One batch's account checks. After the first check that can't reach the AMS, the rest of the batch isn't checked:
+     * a hung AMS cost each payee the full read timeout, one after another, holding one of the few async threads for as
+     * long (PHEE-505 review). The batch lookup then fails as a whole, {@code ACCOUNT_VALIDATION_UNAVAILABLE}.
+     */
+    static final class BatchValidation {
+
+        boolean amsUnavailable;
+        int skipped;
+    }
+
+    private Validation validation(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
             String callbackURL) {
         AccountValidationService accountValidationService;
         try {
@@ -174,15 +243,17 @@ public class AccountLookupService {
                     .getBean(lookupProperties.accountValidatorConnector());
         } catch (NoSuchBeanDefinitionException ex) {
             logger.error("AccountValidationService bean not found: {}", lookupProperties.accountValidatorConnector(), ex);
-            return false;
+            return Validation.UNAVAILABLE;
         }
         try {
             return Boolean.TRUE.equals(accountValidationService.validateAccount(paymentModalityDetails.getDestinationAccount(),
-                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL));
+                    paymentModalityDetails.getInstitutionCode(), fetchPaymentModality(paymentModality), payeeIdentity, callbackURL))
+                            ? Validation.VALID
+                            : Validation.INVALID;
         } catch (Exception ex) {
-            // the exception's message can hold the AMS URL, which has the identity in its path
-            logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), ex.getClass().getName());
-            return false;
+            // the message says why (connection refused, TLS handshake ...); describe masks the identity in it
+            logger.error("Error during account validation for {}: {}", LogSafe.mask(payeeIdentity), LogSafe.describe(ex, payeeIdentity));
+            return Validation.UNAVAILABLE;
         }
     }
 

@@ -60,7 +60,7 @@ class HttpClientConfigTest {
     @Test
     void followsARedirectTheWayRestAssuredDid() throws Exception {
         RestClient restClient = new HttpClientConfig()
-                .restClient(new HttpClientProperties(true, Duration.ofSeconds(5), Duration.ofSeconds(5)));
+                .restClient(properties(true, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(5)));
 
         ResponseEntity<String> response = restClient.get().uri(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/moved"))
                 .retrieve().toEntity(String.class);
@@ -73,11 +73,31 @@ class HttpClientConfigTest {
     @Test
     void givesUpOnATargetThatNeverAnswers() throws Exception {
         RestClient restClient = new HttpClientConfig()
-                .restClient(new HttpClientProperties(false, Duration.ofSeconds(5), Duration.ofMillis(300)));
+                .restClient(properties(false, Duration.ofSeconds(5), Duration.ofMillis(300), Duration.ofSeconds(5)));
         long started = System.nanoTime();
 
         assertThatThrownBy(() -> restClient.put().uri(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hang")).body("{}")
                 .retrieve().toBodilessEntity()).isInstanceOf(ResourceAccessException.class);
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+    }
+
+    /**
+     * PHEE-505: the validator's AMS calls have their own, shorter read timeout. They shared the callbacks' 30 s, so a
+     * hung AMS held a lookup for up to a minute.
+     */
+    @Test
+    void theValidatorClientGivesUpOnItsOwnTimeout() throws Exception {
+        HttpClientProperties properties = properties(false, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofMillis(300));
+        RestClient validatorClient = new HttpClientConfig().validatorRestClient(properties);
+        long started = System.nanoTime();
+
+        assertThatThrownBy(() -> validatorClient.get().uri(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hang"))
+                .retrieve().toBodilessEntity()).isInstanceOf(ResourceAccessException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+    }
+
+    /** Callback connect and read timeouts as given, the validator's connect timeout 2 s, its read timeout as given. */
+    private static HttpClientProperties properties(boolean trustAll, Duration connect, Duration read, Duration validatorRead) {
+        return new HttpClientProperties(trustAll, connect, read, Duration.ofSeconds(2), validatorRead);
     }
 }
