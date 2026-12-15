@@ -70,7 +70,15 @@ public class GSMAAccountValidation extends AccountValidationService {
             throw new IllegalStateException("AMS account-status call failed: " + describeFailure(e, endpoint, identifier, payeeIdentity));
         }
 
-        if (response.getStatusCode().value() != 200) {
+        int status = response.getStatusCode().value();
+        if (status >= 500 || status == 408 || status == 429) {
+            // the AMS (or its connector) couldn't answer: the account is unknown, not rejected. Read as "not valid", a
+            // Fineract outage reported every payee in a batch as not found (PHEE-505). Thrown, so the lookup treats
+            // the AMS as unavailable.
+            throw new IllegalStateException("AMS account-status call answered " + status);
+        }
+        if (status != 200) {
+            // 404: no such account; 400: an unknown tenant or identifier
             return false;
         }
         Map<String, Object> responseMap;
