@@ -3,6 +3,8 @@ package org.mifos.identityaccountmapper.api.implementation;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.ACCOUNT_LOOKUP;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.ACCOUNT_LOOKUP_FAILED;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.BATCH_ACCOUNT_LOOKUP_RESPONSE;
+import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.ERROR_CODE;
+import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.ERROR_DESCRIPTION;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.PARTY_LOOKUP_FSP_ID;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.PAYEE_PARTY_ID;
 import static org.mifos.identityaccountmapper.zeebe.ZeebeVariables.PAYEE_PARTY_ID_TYPE;
@@ -72,6 +74,14 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
             validated = false;
         }
         variables.put(ACCOUNT_LOOKUP_FAILED, !validated);
+        if (accountLookupResponseDTO.getErrorCode() != null) {
+            // the lookup failed for a reason other than the payee, e.g. ACCOUNT_VALIDATION_UNAVAILABLE: the AMS
+            // couldn't
+            // be asked. The workflow is told why, not only that the lookup failed (PHEE-505).
+            logger.warn("Account lookup callback for {}: {}", transactionId, accountLookupResponseDTO.getErrorCode());
+            variables.put(ERROR_CODE, accountLookupResponseDTO.getErrorCode());
+            variables.put(ERROR_DESCRIPTION, accountLookupResponseDTO.getErrorDescription());
+        }
         log.debug("Account lookup callback for {}: accountLookupFailed={}", transactionId, !validated);
 
         return publish(ACCOUNT_LOOKUP, transactionId, variables);
@@ -93,6 +103,10 @@ public class AccountLookupCallbackController implements AccountLookupCallback {
         if (transactionId == null) {
             logger.error("Batch account lookup callback without requestID, not published");
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Batch account lookup callback without requestID");
+        }
+        if (batchAccountLookupResponseDTO.getErrorCode() != null) {
+            // bulk-processor reads it from the body: it retries an unavailable AMS, then fails the batch (PHEE-505)
+            logger.warn("Batch account lookup callback for {}: {}", transactionId, batchAccountLookupResponseDTO.getErrorCode());
         }
         variables.put("batchAccountLookupCallback", requestBody);
         variables.put("cachedTransactionId", transactionId);

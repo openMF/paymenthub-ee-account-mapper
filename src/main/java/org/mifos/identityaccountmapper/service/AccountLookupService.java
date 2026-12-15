@@ -1,5 +1,6 @@
 package org.mifos.identityaccountmapper.service;
 
+import static org.mifos.identityaccountmapper.data.LookupErrors.ACCOUNT_VALIDATION_UNAVAILABLE;
 import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getKeyByValue;
 import static org.mifos.identityaccountmapper.util.PaymentModalityEnum.getValueByKey;
 
@@ -43,6 +44,9 @@ public class AccountLookupService {
 
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupService.class);
 
+    private static final String UNAVAILABLE_DESCRIPTION = "The account check could not reach the account management system;"
+            + " nothing is known about the payees' accounts";
+
     @Autowired
     public AccountLookupService(MasterRepository masterRepository, PaymentModalityRepository paymentModalityRepository,
             SendCallbackService sendCallbackService, ObjectMapper objectMapper, AccountLookupReadService accountLookupReadService,
@@ -74,12 +78,18 @@ public class AccountLookupService {
         } catch (RuntimeException e) {
             logger.error("Batch account lookup {} failed: {}", requestId, e.getClass().getName());
         }
-        if (batchValidation.skipped > 0) {
-            logger.error("Batch account lookup {}: the account check couldn't reach the AMS; {} more registered payees were left out "
-                    + "without asking it (they are reported as not found)", requestId, batchValidation.skipped);
+        BatchAccountLookupResponseDTO batchAccountLookupResponse;
+        if (batchValidation.amsUnavailable) {
+            // a partial list read as "the rest have no account": bulk-processor reported every unchecked payee to the
+            // source as not found and paid the rest. The whole lookup fails instead, so the caller can try again
+            // (PHEE-505).
+            logger.error("Batch account lookup {}: the account check couldn't reach the AMS; the lookup fails as {} ({} payees not "
+                    + "checked)", requestId, ACCOUNT_VALIDATION_UNAVAILABLE, batchValidation.skipped + 1);
+            batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId, List.of(),
+                    ACCOUNT_VALIDATION_UNAVAILABLE, UNAVAILABLE_DESCRIPTION);
+        } else {
+            batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId, accountLookupList);
         }
-        BatchAccountLookupResponseDTO batchAccountLookupResponse = new BatchAccountLookupResponseDTO(requestId, registeringInstitutionId,
-                accountLookupList);
         try {
             sendCallbackService.sendCallback(objectMapper.writeValueAsString(batchAccountLookupResponse), callbackURL);
         } catch (JsonProcessingException e) {
@@ -137,8 +147,15 @@ public class AccountLookupService {
                 sendLookupFailed(callbackURL, payeeIdentity, requestId);
                 return;
             }
-            Boolean accountValidate = accountlookupHelper(callbackURL, payeeIdentity, paymentModality, identityDetails.get());
-            sendAccountLookupCallback(callbackURL, accountValidate, payeeIdentity, requestId, registeringInstitutionId);
+            Validation validation = lookupValidation(callbackURL, payeeIdentity, paymentModality, identityDetails.get());
+            if (validation == Validation.UNAVAILABLE) {
+                // "not validated" read as "this payee has no account"; it's "the AMS couldn't be asked" (PHEE-505)
+                logger.warn("Lookup {}: the account check couldn't reach the AMS; calling back {}", requestId,
+                        ACCOUNT_VALIDATION_UNAVAILABLE);
+                sendLookupUnavailable(callbackURL, payeeIdentity, requestId);
+                return;
+            }
+            sendAccountLookupCallback(callbackURL, validation == Validation.VALID, payeeIdentity, requestId, registeringInstitutionId);
         } catch (RuntimeException e) {
             logger.error("Lookup {} failed: {}", requestId, e.getClass().getName());
             sendLookupFailed(callbackURL, payeeIdentity, requestId);
@@ -155,12 +172,30 @@ public class AccountLookupService {
         }
     }
 
+    private void sendLookupUnavailable(String callbackURL, String payeeIdentity, String requestId) {
+        try {
+            sendCallbackService.sendCallback(objectMapper.writeValueAsString(new AccountLookupResponseDTO(requestId, payeeIdentity,
+                    new ArrayList<>(), false, ACCOUNT_VALIDATION_UNAVAILABLE, UNAVAILABLE_DESCRIPTION)), callbackURL);
+        } catch (JsonProcessingException e) {
+            logger.error("Could not write the lookup-unavailable callback for {}", requestId, e);
+        }
+    }
+
+    /** Whether the payee's registered account passes the account check (true when the check is off). */
     public boolean accountlookupHelper(String callbackURL, String payeeIdentity, String paymentModality, IdentityDetails identityDetails) {
+        return lookupValidation(callbackURL, payeeIdentity, paymentModality, identityDetails) == Validation.VALID;
+    }
+
+    /**
+     * The account check's answer for the payee's registered account: valid (or the check is off), invalid (no modality,
+     * an unknown modality, or the AMS says no), or unavailable (the AMS couldn't be asked).
+     */
+    Validation lookupValidation(String callbackURL, String payeeIdentity, String paymentModality, IdentityDetails identityDetails) {
 
         List<PaymentModalityDetails> paymentModalities = paymentModalityRepository.findByMasterId(identityDetails.getMasterId());
         if (paymentModalities.isEmpty()) {
             logger.warn("No payment modality registered for {}", LogSafe.mask(payeeIdentity));
-            return false;
+            return Validation.INVALID;
         }
         String modalityCode = toCode(paymentModality);
         if (modalityCode == null) {
@@ -170,29 +205,20 @@ public class AccountLookupService {
             // lines
             logger.warn("Lookup for {}: unknown payment modality {}", LogSafe.mask(payeeIdentity), paymentModality == null ? null
                     : paymentModality.replaceAll("[^A-Za-z0-9_-]", "?").substring(0, Math.min(paymentModality.length(), 32)));
-            return false;
+            return Validation.INVALID;
         }
         // One setting for both lookups (#148, decided 2026-12-04): the single lookup asked the validator whatever
         // account_validation_enabled said, which applied to the batch lookup only. It ships true, so the AMS account
         // check stays on by default; off, a registered payee counts as found, as in the batch lookup.
         if (!lookupProperties.accountValidationEnabled()) {
-            return true;
+            return Validation.VALID;
         }
-        return validated(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
-    }
-
-    /**
-     * Asks the configured validator. A missing validator bean, a validator that throws, or one that answers null (the
-     * Mojaloop validator answers asynchronously) all mean "not validated".
-     */
-    private boolean validated(PaymentModalityDetails paymentModalityDetails, String paymentModality, String payeeIdentity,
-            String callbackURL) {
-        return validation(paymentModalityDetails, paymentModality, payeeIdentity, callbackURL) == Validation.VALID;
+        return validation(paymentModalities.get(0), modalityCode, payeeIdentity, callbackURL);
     }
 
     /**
      * The validator's answer: valid, not valid, or not known because asking failed (the AMS down, a timeout, no
-     * validator).
+     * validator). A validator that answers null (the Mojaloop validator answers asynchronously) counts as not valid.
      */
     enum Validation {
         VALID, INVALID, UNAVAILABLE
@@ -201,7 +227,7 @@ public class AccountLookupService {
     /**
      * One batch's account checks. After the first check that can't reach the AMS, the rest of the batch isn't checked:
      * a hung AMS cost each payee the full read timeout, one after another, holding one of the few async threads for as
-     * long (PHEE-505 review). Those payees are left out, as before.
+     * long (PHEE-505 review). The batch lookup then fails as a whole, {@code ACCOUNT_VALIDATION_UNAVAILABLE}.
      */
     static final class BatchValidation {
 

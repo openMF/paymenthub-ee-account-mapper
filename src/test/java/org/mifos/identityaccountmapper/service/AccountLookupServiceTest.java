@@ -165,9 +165,66 @@ class AccountLookupServiceTest {
                                 new BeneficiaryDTO("first-down", null, null, null), new BeneficiaryDTO("skipped", null, null, null)),
                         INSTITUTION);
 
-        assertThat(callback().get("beneficiaryDTOList")).singleElement()
-                .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("valid"));
+        // the whole lookup fails: a partial list was read as "the rest have no account" (PHEE-505)
+        JsonNode callback = callback();
+        assertThat(callback.get("requestID").asText()).isEqualTo("batch-2");
+        assertThat(callback.get("errorCode").asText()).isEqualTo("ACCOUNT_VALIDATION_UNAVAILABLE");
+        assertThat(callback.get("errorDescription").asText()).isNotBlank();
+        assertThat(callback.get("beneficiaryDTOList")).isEmpty();
         verify(validator, never()).validateAccount(eq("acc-skipped"), any(), any(), any(), any());
+    }
+
+    /** PHEE-505: with the AMS up, a payee it rejects is still left out (and reported), and the lookup has no error. */
+    @Test
+    void aPayeeTheAmsRejectsIsLeftOutAndTheLookupSucceeds() throws Exception {
+        registered("inactive", "m-1");
+        registered("valid", "m-2");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(eq("acc-inactive"), any(), any(), any(), any())).thenReturn(false);
+        when(validator.validateAccount(eq("acc-valid"), any(), any(), any(), any())).thenReturn(true);
+
+        service(true).batchAccountLookup(CALLBACK, "batch-3",
+                List.of(new BeneficiaryDTO("inactive", null, null, null), new BeneficiaryDTO("valid", null, null, null)), INSTITUTION);
+
+        JsonNode callback = callback();
+        assertThat(callback.has("errorCode")).isFalse();
+        assertThat(callback.get("beneficiaryDTOList")).singleElement()
+                .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("valid"));
+    }
+
+    /** PHEE-505: a single lookup the AMS couldn't answer says so, instead of "not validated". */
+    @Test
+    void aSingleLookupTheAmsCannotAnswerCallsBackUnavailable() throws Exception {
+        registered("payee", "m1");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("AMS account-status call failed"));
+
+        service(true).accountLookup(CALLBACK, "payee", "00", "req-3", INSTITUTION);
+
+        JsonNode callback = callback();
+        assertThat(callback.get("requestId").asText()).isEqualTo("req-3");
+        assertThat(callback.get("isValidated").asBoolean()).isFalse();
+        assertThat(callback.get("errorCode").asText()).isEqualTo("ACCOUNT_VALIDATION_UNAVAILABLE");
+    }
+
+    /** PHEE-505: a payee the AMS rejects is a plain failed lookup, with no error code. */
+    @Test
+    void aSingleLookupTheAmsRejectsHasNoErrorCode() throws Exception {
+        registered("payee", "m1");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(any(), any(), any(), any(), any())).thenReturn(false);
+        when(readService.lookup(any(), any(), any(), any(), any()))
+                .thenReturn(new org.mifos.identityaccountmapper.data.AccountLookupResponseDTO("req-4", "payee", List.of(), false));
+
+        service(true).accountLookup(CALLBACK, "payee", "00", "req-4", INSTITUTION);
+
+        JsonNode callback = callback();
+        assertThat(callback.get("isValidated").asBoolean()).isFalse();
+        assertThat(callback.has("errorCode")).isFalse();
     }
 
     /** PHEE-505: modalities 03 and 04 reached the validator as null. */
