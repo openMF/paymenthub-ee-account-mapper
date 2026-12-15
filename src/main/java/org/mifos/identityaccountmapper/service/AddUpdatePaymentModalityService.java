@@ -157,8 +157,10 @@ public class AddUpdatePaymentModalityService {
     /**
      * Sets the payee's modality if none is set: the read, the check and the save are one transaction (#24: the
      * {@code @Transactional} here was self-invoked, so it had no effect). A failure, or a modality already set, is
-     * recorded after the transaction, so its error row is kept. The row isn't locked, so two adds for the same payee at
-     * the same moment can both pass the check, and the later one wins.
+     * recorded after the transaction, so its error row is kept. The write is conditional (set only where no modality is
+     * set): two adds for the same payee at the same moment both passed the read's check, both callers were told they
+     * succeeded, and the later save silently won. Now one sets the modality and the other gets "already registered"
+     * (PHEE-505).
      */
     public void addModalityDetails(BeneficiaryDTO beneficiary, Boolean beneficiaryExists, List<ErrorTracking> errorTrackingList,
             String requestID, String payeeIdentity, String registeringInstitutionId) {
@@ -171,15 +173,8 @@ public class AddUpdatePaymentModalityService {
                 if (paymentModality.getModality() != null) {
                     return false;
                 }
-                paymentModality.setModality(beneficiary.getPaymentModality());
-                if (beneficiary.getFinancialAddress() != null) {
-                    paymentModality.setDestinationAccount(beneficiary.getFinancialAddress());
-                }
-                if (beneficiary.getBankingInstitutionCode() != null) {
-                    paymentModality.setInstitutionCode(beneficiary.getBankingInstitutionCode());
-                }
-                paymentModalityRepository.save(paymentModality);
-                return true;
+                return paymentModalityRepository.setModalityIfUnset(paymentModality.getId(), beneficiary.getPaymentModality(),
+                        beneficiary.getFinancialAddress(), beneficiary.getBankingInstitutionCode()) == 1;
             });
             if (Boolean.TRUE.equals(added)) {
                 payeeModalityCache.evict(payeeIdentity, registeringInstitutionId);
