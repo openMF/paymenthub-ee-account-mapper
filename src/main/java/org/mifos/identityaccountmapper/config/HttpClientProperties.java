@@ -18,8 +18,15 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * {@code read-timeout}: there was none, so a callback target that accepted the connection and never answered held an
  * async thread for ever; five of them stalled the pool, and every request after that was a 500 (PHEE-506).
  * </p>
+ *
+ * <p>
+ * {@code validator-connect-timeout} and {@code validator-read-timeout} are the account validator's own, shorter
+ * timeouts for its AMS account-status calls (PHEE-505). It shared the callbacks' 30 s and 30 s, so a hung AMS held a
+ * single lookup for up to a minute; an account check that takes longer than 10 s counts as the AMS being unavailable.
+ * </p>
  */
 @ConfigurationProperties(prefix = "http.client")
 public record HttpClientProperties(@DefaultValue("false") boolean trustAll, @DefaultValue("30s") Duration connectTimeout,
-        @DefaultValue("30s") Duration readTimeout) {
+        @DefaultValue("30s") Duration readTimeout, @DefaultValue("2s") Duration validatorConnectTimeout,
+        @DefaultValue("10s") Duration validatorReadTimeout) {
 }

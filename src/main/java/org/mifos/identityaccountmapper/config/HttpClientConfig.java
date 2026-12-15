@@ -5,6 +5,7 @@ import java.net.HttpURLConnection;
 import java.security.KeyManagementException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -14,11 +15,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 /**
- * The one HTTP client this service uses for its outgoing calls.
+ * The HTTP clients this service uses for its outgoing calls: one for callbacks, and one with shorter timeouts for the
+ * account validator's AMS calls (PHEE-505).
  *
  * <p>
  * It replaces the RestAssured specification that both call sites used to build inside the request. RestAssured is a
@@ -30,14 +33,33 @@ import org.springframework.web.client.RestClient;
 @Configuration
 public class HttpClientConfig {
 
+    /** The validator client's bean name, which the GSMA validator asks for by name. */
+    public static final String VALIDATOR_REST_CLIENT = "validatorRestClient";
+
     private static final Logger logger = LoggerFactory.getLogger(HttpClientConfig.class);
 
+    /** The callbacks' client: 30 s and 30 s by default. */
     @Bean
+    @Primary
     public RestClient restClient(HttpClientProperties properties) throws NoSuchAlgorithmException, KeyManagementException {
         if (properties.trustAll()) {
             logger.warn("http.client.trust-all is on: outgoing HTTPS calls accept any certificate and hostname");
         }
-        SSLSocketFactory trustAllSockets = properties.trustAll() ? trustAllContext().getSocketFactory() : null;
+        return build(properties.trustAll(), properties.connectTimeout(), properties.readTimeout());
+    }
+
+    /**
+     * The account validator's client, for its AMS account-status calls: 2 s to connect and 10 s to answer by default
+     * (PHEE-505), so a hung AMS is found unavailable quickly instead of holding the lookup for up to a minute.
+     */
+    @Bean(VALIDATOR_REST_CLIENT)
+    public RestClient validatorRestClient(HttpClientProperties properties) throws NoSuchAlgorithmException, KeyManagementException {
+        return build(properties.trustAll(), properties.validatorConnectTimeout(), properties.validatorReadTimeout());
+    }
+
+    private RestClient build(boolean trustAll, Duration connectTimeout, Duration readTimeout)
+            throws NoSuchAlgorithmException, KeyManagementException {
+        SSLSocketFactory trustAllSockets = trustAll ? trustAllContext().getSocketFactory() : null;
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory() {
 
             @Override
@@ -54,8 +76,8 @@ public class HttpClientConfig {
         // Redirects are followed for GET only, which is this factory's default and
         // matches the Apache client under RestAssured: it followed 301 and 302 only
         // for GET and HEAD, so a PUT callback that got one was not followed then either.
-        requestFactory.setConnectTimeout(properties.connectTimeout());
-        requestFactory.setReadTimeout(properties.readTimeout());
+        requestFactory.setConnectTimeout(connectTimeout);
+        requestFactory.setReadTimeout(readTimeout);
         return RestClient.builder().requestFactory(requestFactory).build();
     }
 

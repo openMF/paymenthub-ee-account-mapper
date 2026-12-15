@@ -17,8 +17,8 @@ public interface PaymentModalityRepository
     List<PaymentModalityDetails> findByMasterId(String masterID);
 
     /**
-     * Sets the row's modality only if none is set, and the account and institution code where given: the check and
-     * the write are one statement, so of two adds for the same payee at the same moment only one changes the row
+     * Sets the row's modality only if none is set, and the account and institution code where given: the check and the
+     * write are one statement, so of two adds for the same payee at the same moment only one changes the row
      * (PHEE-505). MySQL's UPDATE reads the latest committed row, so the second waits for the first and then finds the
      * modality set.
      *
@@ -28,6 +28,6 @@ public interface PaymentModalityRepository
     @Query("UPDATE PaymentModalityDetails p SET p.modality = :modality,"
             + " p.destinationAccount = COALESCE(:destinationAccount, p.destinationAccount),"
             + " p.institutionCode = COALESCE(:institutionCode, p.institutionCode) WHERE p.id = :id AND p.modality IS NULL")
-    int setModalityIfUnset(@Param("id") Long id, @Param("modality") String modality,
-            @Param("destinationAccount") String destinationAccount, @Param("institutionCode") String institutionCode);
+    int setModalityIfUnset(@Param("id") Long id, @Param("modality") String modality, @Param("destinationAccount") String destinationAccount,
+            @Param("institutionCode") String institutionCode);
 }

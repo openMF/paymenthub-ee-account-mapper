@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
 import org.mifos.pheeidaccountvalidatorimpl.service.AccountValidationService;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.ResponseEntity;
@@ -28,7 +29,12 @@ public class GSMAAccountValidation extends AccountValidationService {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
 
-    public GSMAAccountValidation(RestClient restClient, ObjectMapper objectMapper) {
+    /**
+     * The client is the validator's own, {@code validatorRestClient} (account-mapper's {@code HttpClientConfig}): 2 s
+     * to connect and 10 s to answer by default. It shared the callbacks' 30 s and 30 s, so a hung AMS held a lookup for
+     * up to a minute (PHEE-505).
+     */
+    public GSMAAccountValidation(@Qualifier("validatorRestClient") RestClient restClient, ObjectMapper objectMapper) {
         this.restClient = restClient;
         this.objectMapper = objectMapper;
     }
