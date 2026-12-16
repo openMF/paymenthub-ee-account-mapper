@@ -95,6 +95,8 @@ class RegistrationIntegrityTest {
         errorTrackingRepository.deleteAll();
         when(sendCallbackService.sendCallback(anyString(), anyString())).thenReturn(true);
         when(sendCallbackService.createRequestBody(org.mockito.ArgumentMatchers.anyList(), anyString())).thenCallRealMethod();
+        org.mockito.Mockito.doCallRealMethod().when(sendCallbackService).deliverIfRequested(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -136,7 +138,7 @@ class RegistrationIntegrityTest {
                 runs.add(pool.submit(() -> service.registerBeneficiary(CALLBACK, request(requestId, "payee-1", "00"), INSTITUTION)));
             }
             for (Future<?> run : runs) {
-                assertThat(run.get(30, TimeUnit.SECONDS)).isNull();
+                assertThat(((org.mifos.identityaccountmapper.data.BeneficiaryOutcome) run.get(30, TimeUnit.SECONDS)).error()).isNull();
             }
         } finally {
             pool.shutdownNow();

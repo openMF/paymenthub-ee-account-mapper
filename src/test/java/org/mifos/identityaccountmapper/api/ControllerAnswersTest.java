@@ -24,6 +24,7 @@ import org.mifos.identityaccountmapper.api.implementation.BatchAccountLookupApiC
 import org.mifos.identityaccountmapper.api.implementation.FetchBeneficiariesApiController;
 import org.mifos.identityaccountmapper.api.implementation.RegisterBeneficiaryApiController;
 import org.mifos.identityaccountmapper.api.implementation.UpdatePaymentModalityApiController;
+import org.mifos.identityaccountmapper.data.BeneficiaryOutcome;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.FailedCaseDTO;
 import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
@@ -86,7 +87,7 @@ class ControllerAnswersTest {
 
     @Test
     void aModalityUpdateThatFailsValidationIsABadRequest() throws Exception {
-        when(modalityService.updatePaymentModality(anyString(), any(), anyString())).thenReturn(new PhErrorDTO());
+        when(modalityService.updatePaymentModality(anyString(), any(), anyString())).thenReturn(BeneficiaryOutcome.refused(new PhErrorDTO()));
 
         mvc.perform(put("/paymentModality").header(CALLBACK, "http://cb").header(INSTITUTION, "tenant-a")
                 .contentType(MediaType.APPLICATION_JSON).content(BODY)).andExpect(status().isBadRequest());
@@ -108,5 +109,25 @@ class ControllerAnswersTest {
         mvc.perform(post("/beneficiary").header(CALLBACK, "http://cb").header(INSTITUTION, "tenant-a")
                 .contentType(MediaType.APPLICATION_JSON).content(BODY)).andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.failedCases[0].failureReason").value("Beneficiary already registered"));
+    }
+
+    @Test
+    void aRegistrationWithoutACallbackUrlIsAnsweredWithItsFailedCases() throws Exception {
+        // PHEE-473: the callback is optional, and the response body lists the rejected beneficiaries
+        CallbackRequestDTO result = new CallbackRequestDTO("222222222222", "111111111111", 1,
+                List.of(new FailedCaseDTO("payee", "00", "Beneficiary already registered")));
+        when(registerService.registerBeneficiary(org.mockito.ArgumentMatchers.isNull(), any(), anyString()))
+                .thenReturn(BeneficiaryOutcome.processed(result));
+
+        mvc.perform(post("/beneficiary").header(INSTITUTION, "tenant-a").contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.requestID").value("111111111111"))
+                .andExpect(jsonPath("$.numberFailedCases").value(1))
+                .andExpect(jsonPath("$.failedCases[0].failureReason").value("Beneficiary already registered"));
+    }
+
+    @Test
+    void aModalityUpdateStillNeedsItsCallbackUrl() throws Exception {
+        mvc.perform(put("/paymentModality").header(INSTITUTION, "tenant-a").contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isBadRequest());
     }
 }

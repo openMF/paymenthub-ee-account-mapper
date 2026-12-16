@@ -8,8 +8,9 @@ import static org.mifos.identityaccountmapper.util.AccountMapperEnum.SUCCESS_RES
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.util.concurrent.ExecutionException;
 import lombok.extern.slf4j.Slf4j;
-import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.identityaccountmapper.api.definition.UpdatePaymentModalityApi;
+import org.mifos.identityaccountmapper.data.BeneficiaryOutcome;
+import org.mifos.identityaccountmapper.data.BeneficiaryResponseDTO;
 import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.data.ResponseDTO;
 import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
@@ -29,12 +30,12 @@ public class UpdatePaymentModalityApiController implements UpdatePaymentModality
     @Override
     public ResponseEntity<?> updatePaymentModality(String callbackURL, String registeringInstitutionId, RequestDTO requestBody)
             throws ExecutionException, InterruptedException, JsonProcessingException {
+        BeneficiaryOutcome outcome;
         try {
             // the validation error was discarded and the request answered 202, with no callback (PHEE-505)
-            PhErrorDTO phErrorDTO = addUpdatePaymentModalityService.updatePaymentModality(callbackURL, requestBody,
-                    registeringInstitutionId);
-            if (phErrorDTO != null) {
-                return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(phErrorDTO);
+            outcome = addUpdatePaymentModalityService.updatePaymentModality(callbackURL, requestBody, registeringInstitutionId);
+            if (outcome.error() != null) {
+                return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(outcome.error());
             }
         } catch (CallbackNotDeliveredException e) {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(e.callback());
@@ -44,8 +45,9 @@ public class UpdatePaymentModalityApiController implements UpdatePaymentModality
                     requestBody.getRequestID());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(responseDTO);
         }
-        ResponseDTO responseDTO = new ResponseDTO(SUCCESS_RESPONSE_CODE.getValue(), SUCCESS_RESPONSE_MESSAGE.getValue(),
-                requestBody.getRequestID());
+        // the failed cases are in the body too, so a caller without a callback URL learns them (PHEE-473)
+        BeneficiaryResponseDTO responseDTO = new BeneficiaryResponseDTO(SUCCESS_RESPONSE_CODE.getValue(),
+                SUCCESS_RESPONSE_MESSAGE.getValue(), requestBody.getRequestID(), outcome.result());
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(responseDTO);
     }
 }

@@ -72,4 +72,31 @@ class SendCallbackServiceTest {
         assertThat(service.sendCallback("{}", "http://127.0.0.1:1/notify")).isFalse();
         assertThat(service.sendCallback("{}", "not a url")).isFalse();
     }
+
+    @Test
+    void withoutACallbackUrlNothingIsSent() {
+        // PHEE-473: register and update can be answered in the response body instead
+        SendCallbackService service = org.mockito.Mockito.spy(new SendCallbackService(RestClient.builder().build()));
+        org.mifos.identityaccountmapper.data.CallbackRequestDTO callback = service.createRequestBody(java.util.List.of(), "111111111111");
+
+        service.deliverIfRequested(callback, "{}", null);
+        service.deliverIfRequested(callback, "{}", " ");
+
+        org.mockito.Mockito.verify(service, org.mockito.Mockito.never()).sendCallback(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void aCallbackThatCantBeDeliveredOrWrittenIsAnError() {
+        SendCallbackService service = org.mockito.Mockito.spy(new SendCallbackService(RestClient.builder().build()));
+        org.mockito.Mockito.doReturn(false).when(service).sendCallback("{}", "http://callback.example/notify");
+        org.mifos.identityaccountmapper.data.CallbackRequestDTO callback = service.createRequestBody(java.util.List.of(), "111111111111");
+
+        org.assertj.core.api.Assertions
+                .assertThatThrownBy(() -> service.deliverIfRequested(callback, "{}", "http://callback.example/notify"))
+                .isInstanceOf(org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException.class);
+        org.assertj.core.api.Assertions
+                .assertThatThrownBy(() -> service.deliverIfRequested(callback, null, "http://callback.example/notify"))
+                .isInstanceOf(org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException.class);
+    }
 }
