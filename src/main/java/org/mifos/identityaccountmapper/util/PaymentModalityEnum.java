@@ -2,7 +2,9 @@ package org.mifos.identityaccountmapper.util;
 
 public enum PaymentModalityEnum {
 
-    ACCOUNT_ID("00"), MSISDN("01"), VIRTUAL_ADDRESS("02"), WALLET_ID("03"), VOUCHER("04");
+    // The GovStack Payments BB codes (spec 7.1): 00 bank account, 01 mobile money, 02 voucher, 03 digital wallet, 04
+    // proxy. 02 and 04 were the other way round (PHEE-482); V5 swaps the codes already stored.
+    ACCOUNT_ID("00"), MSISDN("01"), VOUCHER("02"), WALLET_ID("03"), VIRTUAL_ADDRESS("04");
 
     private final String value;
 
