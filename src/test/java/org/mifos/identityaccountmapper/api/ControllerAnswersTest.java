@@ -38,8 +38,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /**
- * PHEE-505 / PHEE-506, through MockMvc and the header interceptor: what each endpoint answers, so a caller that
- * would otherwise wait for a callback learns of the failure.
+ * PHEE-505 / PHEE-506, through MockMvc and the header interceptor: what each endpoint answers, so a caller that would
+ * otherwise wait for a callback learns of the failure.
  */
 class ControllerAnswersTest {
 
