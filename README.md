@@ -38,6 +38,16 @@ In G2P and bulk payment flows, the switch knows a beneficiary by their identity,
 - **`http.client.trust-all`** (`HTTP_CLIENT_TRUST_ALL`) defaults to `false`: outgoing HTTPS calls (callbacks, the GSMA validator's call to AMS) check certificates and hostnames. Set it to `true` only for targets with self-signed certificates; the service logs a WARN at startup when it's on.
 - **Logs carry no personal data.** Payee identities are masked to their last four characters, and callback bodies are logged by size.
 
+## Upgrading
+
+**To the GovStack modality codes (PHEE-482, migration V5).** The codes now follow the GovStack spec: `02` is a
+voucher and `04` a proxy (virtual address). Payment Hub had them the other way round, so on start-up V5 swaps the
+`02` and `04` rows in `payment_modality_details` and `error_tracking` to keep each one's meaning.
+
+If your deployment already stored the spec's meaning (a voucher as `02`), V5 flips it. V5 is its own inverse, so
+after upgrading run its two `UPDATE` statements once more (`src/main/resources/db/migration/` holds them).
+Rows with `00`, `01` or `03` are untouched.
+
 ## Contributing
 
 See [contributing.md](contributing.md), our [Code of Conduct](CODE_OF_CONDUCT.md) and the [security policy](security.md).
