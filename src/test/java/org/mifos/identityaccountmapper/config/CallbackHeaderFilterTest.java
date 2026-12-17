@@ -47,4 +47,12 @@ class CallbackHeaderFilterTest {
     void withNeitherHeaderNothingIsAdded() throws Exception {
         assertThat(filtered(new MockHttpServletRequest("POST", "/accountLookup")).getHeader("X-CallbackURL")).isNull();
     }
+
+    @Test
+    void aBlankOldHeaderDoesntHideTheSpecHeader() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/accountLookup");
+        request.addHeader("X-CallbackURL", "");
+        request.addHeader("X-Callback-URL", "https://spec.example/cb");
+        assertThat(filtered(request).getHeader("X-CallbackURL")).isEqualTo("https://spec.example/cb");
+    }
 }

@@ -13,6 +13,7 @@ import java.util.List;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -38,7 +39,8 @@ public class CallbackHeaderFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String specValue = request.getHeader(SPEC_HEADER);
-        if (specValue == null || request.getHeader(LEGACY_HEADER) != null) {
+        // blank counts as absent, so an empty X-CallbackURL doesn't hide a real X-Callback-URL (review)
+        if (!StringUtils.hasText(specValue) || StringUtils.hasText(request.getHeader(LEGACY_HEADER))) {
             chain.doFilter(request, response);
             return;
         }
