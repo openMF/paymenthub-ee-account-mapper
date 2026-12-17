@@ -64,7 +64,10 @@ public class ValidatorInterceptor implements HandlerInterceptor {
         // Using ValidatorBuilder for header validation
         final ValidatorBuilder validatorBuilder = new ValidatorBuilder();
         if (!CALLBACK_OPTIONAL.contains(handlerMethod.getBeanType())) {
-            validatorBuilder.reset().resource(RESOURCE).parameter(CALLBACK_URL).value(request.getHeader(CALLBACK_URL))
+            // a blank URL counts as none: it was taken, and the callback then went nowhere (review)
+            String callbackUrl = request.getHeader(CALLBACK_URL);
+            validatorBuilder.reset().resource(RESOURCE).parameter(CALLBACK_URL)
+                    .value(callbackUrl == null || callbackUrl.isBlank() ? null : callbackUrl)
                     .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_CALLBACK_URL);
         }
 

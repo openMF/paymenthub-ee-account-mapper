@@ -130,4 +130,10 @@ class ControllerAnswersTest {
         mvc.perform(put("/paymentModality").header(INSTITUTION, "tenant-a").contentType(MediaType.APPLICATION_JSON).content(BODY))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void aBlankCallbackUrlCountsAsNone() throws Exception {
+        mvc.perform(put("/paymentModality").header(CALLBACK, " ").header(INSTITUTION, "tenant-a").contentType(MediaType.APPLICATION_JSON)
+                .content(BODY)).andExpect(status().isBadRequest());
+    }
 }
