@@ -4,8 +4,8 @@ import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 
 /**
  * A synchronous request (register, update) was processed, but its callback couldn't be delivered. The controller
- * answers 502 with the callback's body, so the caller still learns which beneficiaries failed (PHEE-505).
- * Before, an unreachable target answered 500 with nothing.
+ * answers 502 with the callback's body, so the caller still learns which beneficiaries failed (PHEE-505). Before, an
+ * unreachable target answered 500 with nothing.
  */
 public class CallbackNotDeliveredException extends RuntimeException {
 

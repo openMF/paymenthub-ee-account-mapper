@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * PHEE-506: V4 on a database that already has a duplicate payee fails as a whole (no constraint left behind),
- * and goes through once the duplicate is removed and Flyway is repaired, as its header says.
+ * PHEE-506: V4 on a database that already has a duplicate payee fails as a whole (no constraint left behind), and goes
+ * through once the duplicate is removed and Flyway is repaired, as its header says.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class UniqueIdentityMigrationTest {
