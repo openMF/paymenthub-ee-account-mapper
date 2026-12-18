@@ -34,7 +34,8 @@ class ModalityMigrationTest {
                     + " ('r', 'p-00', 0, 'e'), ('r', 'p-99', 99, 'e'), ('r', 'p-null', NULL, 'e')");
         }
 
-        migrate(url, "latest");
+        // up to V3, the migration under test: V5 swaps 02 and 04 (PHEE-482)
+        migrate(url, "3");
 
         try (Connection connection = DriverManager.getConnection(url, ROOT, MySqlTestDatabase.ROOT_PASSWORD);
                 Statement statement = connection.createStatement()) {
