@@ -49,8 +49,8 @@ public class SendCallbackService {
 
     /**
      * Sends the callback once. A non-2xx answer was logged at DEBUG only, and a failed connection or a malformed URL
-     * threw out of an {@code @Async} method, where it was lost (PHEE-505): both are logged at WARN now, with
-     * the target's host; the caller's work isn't undone.
+     * threw out of an {@code @Async} method, where it was lost (PHEE-505): both are logged at WARN now, with the
+     * target's host; the caller's work isn't undone.
      *
      * @return whether the target answered 2xx
      */
