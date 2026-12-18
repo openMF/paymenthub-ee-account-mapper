@@ -42,6 +42,11 @@ public class ValidatorInterceptor implements HandlerInterceptor {
     // so.
     private static final Set<Class<?>> INSTITUTION_OPTIONAL = Set.of(BatchAccountLookupApiController.class);
 
+    // Registering and updating beneficiaries can be answered in the response body, which lists the failed cases, so
+    // their callback is optional (PHEE-473). The lookups answer only by callback.
+    private static final Set<Class<?>> CALLBACK_OPTIONAL = Set.of(RegisterBeneficiaryApiController.class,
+            UpdateBeneficiaryApiController.class);
+
     private final ObjectMapper objectMapper;
 
     public ValidatorInterceptor(ObjectMapper objectMapper) {
@@ -58,8 +63,13 @@ public class ValidatorInterceptor implements HandlerInterceptor {
 
         // Using ValidatorBuilder for header validation
         final ValidatorBuilder validatorBuilder = new ValidatorBuilder();
-        validatorBuilder.reset().resource(RESOURCE).parameter(CALLBACK_URL).value(request.getHeader(CALLBACK_URL))
-                .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_CALLBACK_URL);
+        if (!CALLBACK_OPTIONAL.contains(handlerMethod.getBeanType())) {
+            // a blank URL counts as none: it was taken, and the callback then went nowhere (review)
+            String callbackUrl = request.getHeader(CALLBACK_URL);
+            validatorBuilder.reset().resource(RESOURCE).parameter(CALLBACK_URL)
+                    .value(callbackUrl == null || callbackUrl.isBlank() ? null : callbackUrl)
+                    .isNullWithFailureCode(IdentityMapperValidatorsEnum.INVALID_CALLBACK_URL);
+        }
 
         if (!INSTITUTION_OPTIONAL.contains(handlerMethod.getBeanType())) {
             validatorBuilder.reset().resource(RESOURCE).parameter(REGISTERING_INSTITUTION_ID)

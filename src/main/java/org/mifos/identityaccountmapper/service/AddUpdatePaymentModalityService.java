@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
+import org.mifos.identityaccountmapper.data.BeneficiaryOutcome;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.domain.ErrorTracking;
@@ -72,27 +73,32 @@ public class AddUpdatePaymentModalityService {
         sendCallback(errorTrackingsList, requestBody.getRequestID(), callbackURL);
     }
 
-    public PhErrorDTO updatePaymentModality(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
+    /**
+     * Updates the request's beneficiaries' payment modalities. The callback, if there is a callback URL, lists the ones
+     * that failed, and so does the outcome, for the response body (PHEE-473).
+     *
+     * @throws CallbackNotDeliveredException
+     *             if a callback URL was given and the callback couldn't be delivered
+     */
+    public BeneficiaryOutcome updatePaymentModality(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
         PhErrorDTO phErrorDTO = beneficiaryValidator.validateCreateBeneficiary(requestBody);
-        if (phErrorDTO == null) {
-            List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
-            List<ErrorTracking> errorTrackingsList = new ArrayList<>();
-
-            validateAndUpdatePaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
-            CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(errorTrackingsList, requestBody.getRequestID());
-
-            boolean delivered;
-            try {
-                delivered = sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
-            } catch (JsonProcessingException e) {
-                logger.error("Could not write the update callback for request {}", requestBody.getRequestID(), e);
-                delivered = false;
-            }
-            if (!delivered) {
-                throw new CallbackNotDeliveredException(callbackRequest);
-            }
+        if (phErrorDTO != null) {
+            return BeneficiaryOutcome.refused(phErrorDTO);
         }
-        return phErrorDTO;
+        List<BeneficiaryDTO> beneficiaryList = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
+        List<ErrorTracking> errorTrackingsList = new ArrayList<>();
+
+        validateAndUpdatePaymentModality(beneficiaryList, requestBody, errorTrackingsList, registeringInstitutionId);
+        CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(errorTrackingsList, requestBody.getRequestID());
+        String body;
+        try {
+            body = objectMapper.writeValueAsString(callbackRequest);
+        } catch (JsonProcessingException e) {
+            logger.error("Could not write the update callback for request {}", requestBody.getRequestID(), e);
+            body = null;
+        }
+        sendCallbackService.deliverIfRequested(callbackRequest, body, callbackURL);
+        return BeneficiaryOutcome.processed(callbackRequest);
     }
 
     private void sendCallback(List<ErrorTracking> errorTrackingList, String requestId, String callbackURL) {

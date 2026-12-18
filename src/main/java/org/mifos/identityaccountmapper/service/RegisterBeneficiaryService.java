@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.mifos.connector.common.channel.dto.PhErrorDTO;
 import org.mifos.identityaccountmapper.data.BeneficiaryDTO;
+import org.mifos.identityaccountmapper.data.BeneficiaryOutcome;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.RequestDTO;
 import org.mifos.identityaccountmapper.domain.ErrorTracking;
@@ -52,28 +53,34 @@ public class RegisterBeneficiaryService {
         this.objectMapper = objectMapper;
     }
 
-    public PhErrorDTO registerBeneficiary(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
+    /**
+     * Registers the request's beneficiaries. The callback, if there is a callback URL, lists the ones that failed, and
+     * so does the outcome, for the response body (PHEE-473).
+     *
+     * @throws CallbackNotDeliveredException
+     *             if a callback URL was given and the callback couldn't be delivered
+     */
+    public BeneficiaryOutcome registerBeneficiary(String callbackURL, RequestDTO requestBody, String registeringInstitutionId) {
         PhErrorDTO phErrorDTO = beneficiaryValidator.validateCreateBeneficiary(requestBody);
-        if (phErrorDTO == null) {
-            String requestID = requestBody.getRequestID();
-            List<ErrorTracking> failures = new ArrayList<>();
-            List<BeneficiaryDTO> beneficiaries = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
-            for (BeneficiaryDTO beneficiary : beneficiaries) {
-                registerOne(beneficiary, requestID, registeringInstitutionId, failures);
-            }
-            CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(failures, requestID);
-            boolean delivered;
-            try {
-                delivered = sendCallbackService.sendCallback(objectMapper.writeValueAsString(callbackRequest), callbackURL);
-            } catch (JsonProcessingException e) {
-                logger.error("Could not write the registration callback for request {}", requestID, e);
-                delivered = false;
-            }
-            if (!delivered) {
-                throw new CallbackNotDeliveredException(callbackRequest);
-            }
+        if (phErrorDTO != null) {
+            return BeneficiaryOutcome.refused(phErrorDTO);
         }
-        return phErrorDTO;
+        String requestID = requestBody.getRequestID();
+        List<ErrorTracking> failures = new ArrayList<>();
+        List<BeneficiaryDTO> beneficiaries = requestBody.getBeneficiaries() == null ? List.of() : requestBody.getBeneficiaries();
+        for (BeneficiaryDTO beneficiary : beneficiaries) {
+            registerOne(beneficiary, requestID, registeringInstitutionId, failures);
+        }
+        CallbackRequestDTO callbackRequest = sendCallbackService.createRequestBody(failures, requestID);
+        String body;
+        try {
+            body = objectMapper.writeValueAsString(callbackRequest);
+        } catch (JsonProcessingException e) {
+            logger.error("Could not write the registration callback for request {}", requestID, e);
+            body = null;
+        }
+        sendCallbackService.deliverIfRequested(callbackRequest, body, callbackURL);
+        return BeneficiaryOutcome.processed(callbackRequest);
     }
 
     /**

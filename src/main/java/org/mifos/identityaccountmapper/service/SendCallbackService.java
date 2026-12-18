@@ -6,6 +6,7 @@ import java.util.List;
 import org.mifos.identityaccountmapper.data.CallbackRequestDTO;
 import org.mifos.identityaccountmapper.data.FailedCaseDTO;
 import org.mifos.identityaccountmapper.domain.ErrorTracking;
+import org.mifos.identityaccountmapper.exception.CallbackNotDeliveredException;
 import org.mifos.identityaccountmapper.util.UniqueIDGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,9 +29,28 @@ public class SendCallbackService {
     }
 
     /**
+     * Sends a register or update request's callback, if the caller gave a callback URL. The URL is optional (PHEE-473):
+     * the response body carries the same failed cases.
+     *
+     * @param body
+     *            the callback as JSON; null if it couldn't be written
+     * @throws CallbackNotDeliveredException
+     *             if there is a callback URL and the callback couldn't be written or delivered
+     */
+    public void deliverIfRequested(CallbackRequestDTO callback, String body, String callbackURL) {
+        if (callbackURL == null || callbackURL.isBlank()) {
+            logger.debug("No callback URL for request {}; the response carries its result", callback.getRegisterRequestID());
+            return;
+        }
+        if (body == null || !sendCallback(body, callbackURL)) {
+            throw new CallbackNotDeliveredException(callback);
+        }
+    }
+
+    /**
      * Sends the callback once. A non-2xx answer was logged at DEBUG only, and a failed connection or a malformed URL
-     * threw out of an {@code @Async} method, where it was lost (PHEE-505): both are logged at WARN now, with
-     * the target's host; the caller's work isn't undone.
+     * threw out of an {@code @Async} method, where it was lost (PHEE-505): both are logged at WARN now, with the
+     * target's host; the caller's work isn't undone.
      *
      * @return whether the target answered 2xx
      */

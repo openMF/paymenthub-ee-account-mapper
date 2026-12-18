@@ -7,8 +7,8 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * PHEE-506: the callback ID was the first 12 digits of currentTimeMillis(), the same for every callback
- * in 10 ms, and the master ID's random part wasn't padded, so substring(0, 20) failed about one time in ten.
+ * PHEE-506: the callback ID was the first 12 digits of currentTimeMillis(), the same for every callback in 10 ms, and
+ * the master ID's random part wasn't padded, so substring(0, 20) failed about one time in ten.
  */
 class UniqueIDGeneratorTest {
 
