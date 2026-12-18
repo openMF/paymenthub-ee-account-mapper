@@ -9,7 +9,7 @@ jobs:
   # PHEE-560: every branch commit, and so every pull request, runs ./gradlew clean build: the tests, checkstyle
   # and spotless. The branch image (and latest) waits for it; tag images don't.
   test:
-    executor: java-executor
+    executor: docker-executor
     steps:
       - checkout
       - run:
