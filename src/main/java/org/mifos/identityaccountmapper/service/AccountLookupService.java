@@ -117,8 +117,16 @@ public class AccountLookupService {
                 batchValidation.skipped++;
                 return Optional.empty();
             }
-            Validation validation = validation(paymentModalityDetails, paymentModalityDetails.getModality(), beneficiary.getPayeeIdentity(),
-                    callbackURL);
+            // a record with no modality, or one that isn't a GovStack code, can't be checked (a batch has no caller's
+            // modality to fall back on), so the payee is left out. The validator got a null modality, threw, and the
+            // lookup read that as "the AMS is unavailable", so one such record failed the whole batch (PHEE-580)
+            String modalityCode = toCode(paymentModalityDetails.getModality());
+            if (modalityCode == null) {
+                logger.warn("No known payment modality registered for {}, leaving it out of the lookup",
+                        LogSafe.mask(beneficiary.getPayeeIdentity()));
+                return Optional.empty();
+            }
+            Validation validation = validation(paymentModalityDetails, modalityCode, beneficiary.getPayeeIdentity(), callbackURL);
             if (validation == Validation.UNAVAILABLE) {
                 batchValidation.amsUnavailable = true;
             }
