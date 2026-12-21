@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -186,6 +187,28 @@ class AccountLookupServiceTest {
 
         service(true).batchAccountLookup(CALLBACK, "batch-3",
                 List.of(new BeneficiaryDTO("inactive", null, null, null), new BeneficiaryDTO("valid", null, null, null)), INSTITUTION);
+
+        JsonNode callback = callback();
+        assertThat(callback.has("errorCode")).isFalse();
+        assertThat(callback.get("beneficiaryDTOList")).singleElement()
+                .satisfies(found -> assertThat(found.get("payeeIdentity").asText()).isEqualTo("valid"));
+    }
+
+    /** PHEE-580: a record registered without a modality is left out; it no longer makes the whole batch "AMS unavailable". */
+    @Test
+    void aPayeeRegisteredWithoutAModalityIsLeftOutAndTheRestAreChecked() throws Exception {
+        when(masterRepository.findByPayeeIdentityAndRegisteringInstitutionId("no-modality", INSTITUTION))
+                .thenReturn(Optional.of(new IdentityDetails("m-0", INSTITUTION, CREATED, "no-modality")));
+        when(paymentModalityRepository.findByMasterId("m-0")).thenReturn(List.of(new PaymentModalityDetails("m-0", null, null, null)));
+        registered("valid", "m-2");
+        AccountValidationService validator = mock(AccountValidationService.class);
+        when(applicationContext.getBean("validator")).thenReturn(validator);
+        when(validator.validateAccount(eq("acc-valid"), any(), any(), any(), any())).thenReturn(true);
+        // as the GSMA validator does: a null modality can't go into its URL
+        when(validator.validateAccount(any(), any(), isNull(), any(), any())).thenThrow(new NullPointerException("replacement is null"));
+
+        service(true).batchAccountLookup(CALLBACK, "batch-4",
+                List.of(new BeneficiaryDTO("no-modality", null, null, null), new BeneficiaryDTO("valid", null, null, null)), INSTITUTION);
 
         JsonNode callback = callback();
         assertThat(callback.has("errorCode")).isFalse();
